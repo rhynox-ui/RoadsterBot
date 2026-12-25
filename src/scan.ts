@@ -9,7 +9,7 @@ import {memekoHolders, syncHolders} from "./holders";
 import {curveNumbers, dexName, ensurePool, ensureToken, geckoHolders, getToken, markMemeko, memekoCurve, POOL_REFRESH_MS, quoteUsd, refreshPools, type PoolRow} from "./market";
 import {webhookToken, type Telegram} from "./telegram";
 import {GROUP_COMMANDS, RESERVED} from "./bot";
-import {guardCron} from "./guard";
+import {deleteDue, guardCron} from "./guard";
 import {pollRaids, RAID_POLL_MS} from "./raid";
 import {syncAllMenus} from "./replies";
 
@@ -347,7 +347,8 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     let lastRaidPoll = 0;
     let raidJob: Promise<unknown> | null = null;
     // Protection timers (late join checks, timed deletes, repeating posts) also run beside the buy scan.
-    const guardJob = guardCron({db: d.db, tg: d.tg}).catch((e) => console.log("guard", String((e as Error)?.message ?? e)));
+    let guardJob: Promise<unknown> | null = guardCron({db: d.db, tg: d.tg}).catch((e) => console.log("guard", String((e as Error)?.message ?? e))).finally(() => (guardJob = null));
+    let lastDelete = Date.now();
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();
       try {
@@ -356,6 +357,10 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
         console.log("poll", String((e as Error)?.message ?? e));
       }
       // Raids run next to the buy scan, never in front of it: a slow X mirror can't delay buy alerts.
+      if (!guardJob && Date.now() - lastDelete >= 10_000) {
+        lastDelete = Date.now();
+        guardJob = deleteDue({db: d.db, tg: d.tg}).catch((e) => console.log("delete", String((e as Error)?.message ?? e))).finally(() => (guardJob = null));
+      }
       if (!raidJob && Date.now() - lastRaidPoll >= RAID_POLL_MS) {
         lastRaidPoll = Date.now();
         raidJob = pollRaids(d.db, d.tg)
@@ -367,7 +372,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
     if (raidJob) await raidJob;
-    await guardJob;
+    if (guardJob) await guardJob;
   } finally {
     await releaseLock(d.db, "scan");
   }

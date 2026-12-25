@@ -1,5 +1,6 @@
 // Group protection, so the group needs no other bot: check on join, welcome, anti-spam, moderation,
 // warnings, rules, repeating posts and an admin log.
+import {getMeta, setMeta} from "./db";
 import {esc, readLinks, type Link} from "./format";
 import {OPEN_PERMS, LOCKED_PERMS} from "./raid";
 import {parseLinks} from "./settings";
@@ -24,7 +25,8 @@ export interface GroupSettings {
   welcome: boolean;
   welcomeText: string;
   welcomeLinks: string;
-  welcomeDeleteSec: number;
+  /** Seconds a welcome stays when nobody else joins. A new welcome replaces the old one. 0 = welcomes stay. */
+  welcomeStay: number;
   rules: string;
   antilink: boolean;
   allowDomains: string[];
@@ -48,7 +50,7 @@ export const DEFAULT_SETTINGS: GroupSettings = {
   welcome: false,
   welcomeText: DEFAULT_WELCOME,
   welcomeLinks: "[]",
-  welcomeDeleteSec: 0,
+  welcomeStay: 120,
   rules: "",
   antilink: false,
   allowDomains: DEFAULT_ALLOW,
@@ -301,7 +303,16 @@ async function sendWelcome(d: GuardDeps, chatId: string, title: string, u: any, 
   if (links.length) rows.push(links.map((l) => ({text: l.text, url: l.url})));
   if (s.rules) rows.push([{text: "📜 Rules", callback_data: `gr:${chatId}`}]);
   const r = await say(d, chatId, fillTemplate(s.welcomeText || DEFAULT_WELCOME, u, title), rows.length ? {reply_markup: {inline_keyboard: rows}} : {});
-  if (r.ok) await deleteLater(d, chatId, r.result?.message_id, s.welcomeDeleteSec);
+  if (!r.ok || !s.welcomeStay) return;
+  // Only the newest welcome stays: the one before it goes now, this one after its time.
+  const key = `lastwelcome:${chatId}`;
+  const before = Number((await getMeta(d.db, key))?.value ?? 0);
+  await setMeta(d.db, key, String(r.result?.message_id ?? 0), d.now ?? Date.now());
+  await deleteLater(d, chatId, r.result?.message_id, s.welcomeStay);
+  if (before) {
+    const waiting = await d.db.prepare("DELETE FROM cleanup WHERE chat_id = ? AND message_id = ?").bind(chatId, before).run();
+    if ((waiting.meta?.changes ?? 0) > 0) await del(d, chatId, before);
+  }
 }
 
 export async function onJoin(d: GuardDeps, m: Msg, s: GroupSettings, rnd?: () => number): Promise<void> {
@@ -451,7 +462,7 @@ function protectionText(s: GroupSettings): string {
   return [
     "🛡 <b>Protection</b>",
     `${on(s.verify)} Join check (${s.verifyMinutes} min) · ${on(s.antibot)} Block bots added by members`,
-    `${on(s.welcome)} Welcome${s.welcomeDeleteSec ? ` (deleted after ${s.welcomeDeleteSec}s)` : ""}`,
+    `${on(s.welcome)} Welcome${s.welcomeStay ? ` (newest only, for ${durationText(s.welcomeStay)})` : ""}`,
     `${on(s.antilink)} Anti-link (allowed: ${s.allowDomains.map(esc).join(", ") || "none"})`,
     `${on(s.antiscam)} Anti-scam · ${on(s.antiforward)} Anti-forward · ${on(s.cleanService)} Clean join/left`,
     `${s.flood ? "✅" : "❌"} Flood limit${s.flood ? `: ${s.flood} messages / 10s` : ""}`,
@@ -524,7 +535,7 @@ export async function guardCommand(d: GuardDeps, m: Msg, cmd: string, args: stri
     case "welcomedelete": {
       const sec = OFF.test(args[0] ?? "") ? 0 : (parseDuration(args[0]) ?? Number(args[0]));
       if (!Number.isFinite(sec) || sec < 0 || sec > 86400) return done(reply("Send /welcomedelete 60 (seconds), 5m, or off."));
-      await set({welcomeDeleteSec: sec}, sec ? `✅ Welcome messages are deleted after ${durationText(Math.max(sec, 60))}.` : "Welcome messages stay.");
+      await set({welcomeStay: sec}, sec ? `✅ A new welcome replaces the last one. If nobody joins, it's deleted after ${durationText(Math.max(sec, 60))}.` : "Welcome messages stay.");
       return true;
     }
     case "rules":
@@ -697,6 +708,15 @@ export async function guardCommand(d: GuardDeps, m: Msg, cmd: string, args: stri
 
 /* ---------- every minute ---------- */
 
+/** Deletes messages whose time is up (welcomes, short notices). Runs every few seconds, so two minutes is two minutes. */
+export async function deleteDue(d: GuardDeps, now = Date.now()): Promise<void> {
+  const old = (await d.db.prepare("SELECT * FROM cleanup WHERE at <= ? LIMIT 100").bind(now).all<{chat_id: string; message_id: number}>()).results ?? [];
+  for (const o of old) {
+    await d.db.prepare("DELETE FROM cleanup WHERE chat_id = ? AND message_id = ?").bind(o.chat_id, o.message_id).run();
+    await del(d, o.chat_id, o.message_id);
+  }
+}
+
 /** Removes people who didn't pass the join check in time, deletes timed messages, posts scheduled messages. */
 export async function guardCron(d: GuardDeps, now = Date.now()): Promise<void> {
   const late = (await d.db.prepare("SELECT * FROM captchas WHERE expires_at <= ? LIMIT 50").bind(now).all<{chat_id: string; user_id: string; message_id: number | null}>()).results ?? [];
@@ -708,11 +728,7 @@ export async function guardCron(d: GuardDeps, now = Date.now()): Promise<void> {
     const s = await getSettings(d.db, c.chat_id, now);
     await log(d, c.chat_id, s, `⏱ <a href="tg://user?id=${c.user_id}">${c.user_id}</a> didn't pass the join check in time and was removed.`);
   }
-  const old = (await d.db.prepare("SELECT * FROM cleanup WHERE at <= ? LIMIT 100").bind(now).all<{chat_id: string; message_id: number}>()).results ?? [];
-  for (const o of old) {
-    await d.db.prepare("DELETE FROM cleanup WHERE chat_id = ? AND message_id = ?").bind(o.chat_id, o.message_id).run();
-    await del(d, o.chat_id, o.message_id);
-  }
+  await deleteDue(d, now);
   const due = (await d.db.prepare("SELECT * FROM schedules WHERE next_at <= ? LIMIT 50").bind(now).all<{id: number; chat_id: string; text: string; every_min: number}>()).results ?? [];
   for (const s of due) {
     await d.db.prepare("UPDATE schedules SET next_at = ? WHERE id = ?").bind(now + s.every_min * 60_000, s.id).run();

@@ -153,7 +153,7 @@ export const GUIDE: GuidePage[] = [
       "<code>/setwelcome Hi {mention}, welcome to {group}! Read /rules</code>",
       "You can use {mention}, {name}, {username} and {group}. <code>/setwelcome reset</code> for the default.",
       "<code>/welcomebuttons Website - https://roadsterx.site</code>: buttons under it (up to 3, one per line)",
-      "<code>/welcomedelete 5m</code>: delete the welcome after 5 minutes (<code>off</code> to keep)",
+      "A new welcome replaces the last one; if nobody joins it goes after 2 minutes. <code>/welcomedelete 5m</code> changes the time, <code>off</code> keeps them all.",
       "",
       "<b>Rules</b>",
       "<code>/setrules 1. Be nice 2. No spam</code> (or reply to a message with /setrules)",

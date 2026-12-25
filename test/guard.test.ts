@@ -6,6 +6,7 @@ import {
   clearAdminCache,
   clearSettingsCache,
   DEFAULT_SETTINGS,
+  deleteDue,
   domainAllowed,
   domainsIn,
   fillTemplate,
@@ -339,4 +340,32 @@ test("private menu: protection toggles need admin and flip settings", async () =
   await handleUpdate(d, cb(ADMIN, `gt:${GROUP}:flood`));
   assert.equal((await getSettings(db, GROUP)).flood, 5);
   assert.ok(did(calls, "editMessageText").at(-1)!.body.text.includes("Protection"));
+});
+
+test("welcomes: a new one replaces the last, the last goes after 2 minutes, also with settings saved before this rule", async () => {
+  const {d, db, calls} = setup();
+  await db.prepare("INSERT INTO groups (chat_id, settings, updated_at) VALUES (?, ?, 1)").bind(GROUP, JSON.stringify({welcome: true, welcomeText: "Hi {name}, welcome to {group}!", welcomeDeleteSec: 0})).run();
+  const join = (id: number, name: string) => handleUpdate(d, msg(id, {new_chat_members: [{id, first_name: name}]}));
+  const sentId = () => calls.map((c, i) => ({c, id: i + 101})).filter((x) => x.c.method === "sendMessage").at(-1)!.id;
+  const deleted = () => did(calls, "deleteMessage").map((c) => c.body.message_id);
+  await join(201, "Claude");
+  const first = sentId();
+  assert.equal(lastText(calls), "Hi Claude, welcome to Roadster!");
+  assert.deepEqual(deleted(), []);
+  d.now = 1_000_000 + 60_000;
+  await join(202, "Ann");
+  const second = sentId();
+  assert.deepEqual(deleted(), [first]);
+  await deleteDue({db, tg: d.tg}, 1_000_000 + 121_000);
+  assert.deepEqual(deleted(), [first], "the newest gets its own full 2 minutes");
+  await deleteDue({db, tg: d.tg}, 1_000_000 + 181_000);
+  assert.deepEqual(deleted(), [first, second]);
+  d.now = 1_000_000 + 300_000;
+  await join(203, "Bob");
+  assert.deepEqual(deleted(), [first, second], "nothing is deleted twice");
+  await handleUpdate(d, say(ADMIN, "/welcomedelete off"));
+  const n = deleted().length;
+  await join(204, "Eve");
+  await join(205, "Sam");
+  assert.equal(deleted().length, n);
 });
