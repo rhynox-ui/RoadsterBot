@@ -6,6 +6,7 @@ import type {Env} from "./env";
 import {buttons, caption, esc, money, short, type Alert, type Watch} from "./format";
 import {coreUsd, dexName, ensureToken, getToken, markMemeko, memekoCurve, refreshPools, searchMemeko} from "./market";
 import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from "./settings";
+import {answerQuick, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
 
@@ -273,12 +274,17 @@ export const GROUP_COMMANDS = [
   {command: "media", description: "Reply to a gif, video or photo"},
   {command: "emoji", description: "Buy emoji"},
   {command: "sells", description: "Sell alerts on or off"},
+  {command: "filter", description: "Add a reply, like /website"},
+  {command: "filters", description: "All replies here"},
   {command: "pause", description: "Pause alerts"},
   {command: "resume", description: "Resume alerts"},
   {command: "test", description: "Send a test alert"},
   {command: "settings", description: "All settings"},
   {command: "help", description: "How it works"},
 ];
+
+/** Commands of the bot itself: a quick reply can't take these names. */
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -350,6 +356,11 @@ export function helpText(): string {
     "/price, /mcap, /holders on or off",
     "/buttons Website - https://…",
     "",
+    "<b>Replies</b> (anyone can ask)",
+    "/ca · /buy · /chart: your token",
+    "/filter website https://…: add your own",
+    "/filters: see them all · /stopfilter website: remove",
+    "",
     "<b>Other</b>",
     "/pause · /resume · /test",
     "",
@@ -401,9 +412,13 @@ async function onGroup(d: Deps, m: Msg) {
   const bot = await botUsername(d);
   const c = parseCommand(text, bot);
   const chatId = String(m.chat.id);
-  if (!c) return;
-  const known = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", ...Object.keys(COMMAND_FIELD)]);
-  if (!known.has(c.cmd)) return;
+  const replies = {db: d.db, tg: d.tg, site: d.env.MEMEKO_SITE, now: d.now};
+  if (!c || !RESERVED.has(c.cmd)) {
+    // Quick replies: "/website", or just "Website" as the whole message. Channels only answer commands.
+    const word = c ? c.cmd : m.chat.type === "channel" || text.startsWith("/") || text.length > 32 ? "" : text;
+    if (word) await answerQuick(replies, chatId, m.message_id, word, RESERVED);
+    return;
+  }
   await saveChat(d, m.chat);
   const say = (t: string, extra: Record<string, unknown> = {}) => d.tg.send(chatId, t, extra);
   if (c.cmd === "list") {
@@ -415,6 +430,12 @@ async function onGroup(d: Deps, m: Msg) {
   if (c.cmd === "help") {
     const g = guideMenu();
     await say(g.text, {reply_markup: g.markup});
+    return;
+  }
+  if (c.cmd === "filters") {
+    const all = await quickReplies(replies, chatId, RESERVED);
+    const lines = all.map((r) => `/${r.name}: ${esc(r.about)}`);
+    await say(all.length ? `💬 <b>Replies here</b>\nSend the command, or just the word.\n\n${lines.join("\n")}` : "No replies yet. An admin can add one:\n<code>/filter website https://yoursite.com</code>");
     return;
   }
   // Everything else changes settings: admins only. In channels only admins can post.
@@ -431,6 +452,31 @@ async function onGroup(d: Deps, m: Msg) {
       return;
     }
     await say("🛠 Tap below to add your token for the buy bot.", {reply_markup: {inline_keyboard: [[{text: "➡️ Add Token", url: deepLink(bot, "g", chatId)}]]}});
+    return;
+  }
+  if (c.cmd === "filter") {
+    const f = parseFilter(c.rest);
+    // "/filter rules" as a reply to a message saves that message's text.
+    const reply = f?.text || String(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "").trim();
+    if (!f || !reply) {
+      await say("Send the name, then the reply:\n<code>/filter website https://yoursite.com</code>\nThen anyone can send /website. Names use letters, numbers and _.");
+      return;
+    }
+    if (RESERVED.has(f.name)) return void (await say(`/${f.name} is already one of my commands. Pick another name.`));
+    if (reply.length > MAX_REPLY) return void (await say(`That's too long. Keep the reply under ${MAX_REPLY} characters.`));
+    const have = (await d.db.prepare("SELECT keyword FROM filters WHERE chat_id = ?").bind(chatId).all<{keyword: string}>()).results ?? [];
+    if (have.length >= MAX_FILTERS && !have.some((x) => x.keyword === f.name)) return void (await say(`This group already has ${MAX_FILTERS} replies. Remove one first with /stopfilter.`));
+    await d.db.prepare("INSERT INTO filters (chat_id, keyword, reply) VALUES (?, ?, ?) ON CONFLICT(chat_id, keyword) DO UPDATE SET reply = excluded.reply").bind(chatId, f.name, reply).run();
+    await say(`✅ Saved. Send /${f.name} or just "${f.name}" to see it.`);
+    await syncMenu(replies, chatId, GROUP_COMMANDS, RESERVED);
+    return;
+  }
+  if (c.cmd === "stopfilter") {
+    const name = slug(c.args[0] ?? "");
+    const r = await d.db.prepare("DELETE FROM filters WHERE chat_id = ? AND keyword = ?").bind(chatId, name).run();
+    if ((r.meta?.changes ?? 0) === 0) return void (await say("No saved reply with that name. See them with /filters, then send <code>/stopfilter name</code>.\nReplies from your alert buttons change with /buttons."));
+    await say(`🗑 Removed /${name}.`);
+    await syncMenu(replies, chatId, GROUP_COMMANDS, RESERVED);
     return;
   }
   const ws = await chatWatches(d.db, chatId);
@@ -490,6 +536,8 @@ async function onGroup(d: Deps, m: Msg) {
   }
   await saveField(d, ids, key, v.value);
   await say(`✅ ${FIELDS[key].label} for ${forWhom}: ${v.shown}`);
+  // The buttons also answer as commands (/website, /x …).
+  if (key === "buttons") await syncMenu(replies, chatId, GROUP_COMMANDS, RESERVED);
 }
 
 /** Checks the person is an admin of the chat and the bot is in it; starts the setup there. */

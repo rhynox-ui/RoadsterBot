@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {ADDED_COLUMNS, ensureSchema, SCHEMA, schemaStatements} from "../src/schema";
+import {ADDED_COLUMNS, FILTERS_TABLE, ensureSchema, SCHEMA, schemaStatements} from "../src/schema";
 import {memoryD1} from "./helpers";
 
 const strip = (s: string) => s.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
@@ -30,4 +30,8 @@ test("added columns = migration 0002, and adding them again is fine", async () =
   await ensureSchema(db);
   const cols = (await db.prepare("PRAGMA table_info(watches)").all<{name: string}>()).results.map((c) => c.name);
   for (const c of ["show_mcap", "show_holders", "ignore_mev", "min_mcap", "max_mcap", "links"]) assert.ok(cols.includes(c), c);
+});
+
+test("quick replies table = migration 0003", () => {
+  assert.equal(strip(FILTERS_TABLE), strip(readFileSync(new URL("../migrations/0003_filters.sql", import.meta.url), "utf8")));
 });

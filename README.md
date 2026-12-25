@@ -40,6 +40,10 @@ The Telegram menu shows the everyday commands; everything below also works as a 
 In a chat with several tokens, put the token at the end (`/minbuy 50 $ROADSTER`); without it the setting applies to all tokens there.
 Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins can change anything; the bot checks on every change.
 
+**Quick replies** (anyone can ask; the command or just the word): `/ca`, `/buy` and `/chart` come from the token, and every alert
+button answers too (a button called Website = `/website`). Admins add more with `/filter website https://…` (or `/filter rules` as a
+reply to a message), list them with `/filters` and remove them with `/stopfilter website`. They show at the top of that group's `/` menu.
+
 Each alert shows: $ value (and the coin paid), tokens, buyer (CoreScan link) and size (Shrimp → Whale), price, market cap,
 holders, bonding % or the DEX, the TX link, the CA, and the buttons **Buy**, **Chart** and **Copy CA**.
 

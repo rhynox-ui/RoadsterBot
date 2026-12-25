@@ -8,7 +8,8 @@ import {buttons, caption, passes, type Alert, type Watch} from "./format";
 import {memekoHolders, syncHolders} from "./holders";
 import {curveNumbers, dexName, ensurePool, ensureToken, geckoHolders, getToken, markMemeko, memekoCurve, POOL_REFRESH_MS, quoteUsd, refreshPools, type PoolRow} from "./market";
 import {webhookToken, type Telegram} from "./telegram";
-import {GROUP_COMMANDS} from "./bot";
+import {GROUP_COMMANDS, RESERVED} from "./bot";
+import {syncAllMenus} from "./replies";
 
 export interface ScanDeps {
   env: Env;
@@ -339,6 +340,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
       .catch((e) => console.log("launches", String(e)));
     await refreshOneStalePool(d, started).catch(() => undefined);
     await d.db.prepare("DELETE FROM sent WHERE ts < ?").bind(started - 2 * 86400_000).run();
+    await syncAllMenus({db: d.db, tg: d.tg, site: d.env.MEMEKO_SITE}, GROUP_COMMANDS, RESERVED).catch((e) => console.log("menus", String((e as Error)?.message ?? e)));
     const sentPerChat = new Map<string, number>();
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();

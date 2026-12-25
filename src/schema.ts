@@ -79,6 +79,16 @@ async function addColumns(db: D1Database) {
   }
 }
 
+/** Quick replies table (migrations/0003). */
+export const FILTERS_TABLE = `
+CREATE TABLE IF NOT EXISTS filters (
+  chat_id TEXT NOT NULL,
+  keyword TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  PRIMARY KEY (chat_id, keyword)
+);
+`;
+
 let ready: Promise<void> | null = null;
 
 /** Creates any missing tables, once per Worker instance. */
@@ -86,6 +96,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
   ready ??= db
     .batch(schemaStatements().map((s) => db.prepare(s)))
     .then(() => addColumns(db))
+    .then(() => db.prepare(FILTERS_TABLE.trim().replace(/;$/, "")).run())
     .then(() => undefined)
     .catch((e) => {
       ready = null;

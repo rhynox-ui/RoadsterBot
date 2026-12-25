@@ -84,6 +84,30 @@ export const GUIDE: GuidePage[] = [
       "Send /test to see the result.",
     ],
   },
+  {
+    key: "replies",
+    button: "💬 Replies",
+    title: "💬 Replies: /website, /ca, /x …",
+    lines: [
+      "Anyone in the group can ask, and the bot answers. Send the command, or just the word.",
+      "",
+      "<b>Ready by themselves</b>",
+      "/ca: the token address",
+      "/buy: where to buy",
+      "/chart: the chart",
+      "Your alert buttons too: a button called Website answers to /website.",
+      "",
+      "<b>Add your own</b> (admins)",
+      "<code>/filter website https://roadsterx.site</code>",
+      "<code>/filter rules Be kind. No spam.</code>",
+      "Or reply to any message with <code>/filter rules</code> to save its text.",
+      "",
+      "/filters: see them all",
+      "<code>/stopfilter website</code>: remove one",
+      "",
+      "💡 The bot must be admin to answer to a plain word. Commands always work.",
+    ],
+  },
 ];
 
 const byKey = new Map(GUIDE.map((p) => [p.key, p]));
