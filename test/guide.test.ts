@@ -54,11 +54,11 @@ test("/help shows the topic menu in groups and private; buttons open pages in pl
   assert.ok(calls.filter((c) => c.method === "sendMessage").at(-1)!.body.reply_markup.inline_keyboard.length === 4);
 });
 
-test("a simple buy bot: a short menu, no raids or group tools, and X links or old commands get no reply", async () => {
-  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "leaderboard", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
-  assert.doesNotMatch([helpText(), ...GUIDE.flatMap((p) => p.lines), guideMenu().text].join("\n"), /raid|protect|antilink|\/ban|\/warn|captcha/i);
+test("a simple bot: a short menu, no moderation tools, and removed commands get no reply", async () => {
+  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
+  assert.doesNotMatch([helpText(), ...GUIDE.flatMap((p) => p.lines), guideMenu().text].join("\n"), /protect|antilink|\/ban|\/warn|captcha/i);
   const {d, calls} = setup();
-  for (const text of ["https://x.com/Roadcoredao/status/123456789", "/raid https://x.com/a/status/123456789", "/protect", "hello"]) {
+  for (const text of ["https://x.com/Roadcoredao", "/protect", "/ban", "/warn", "hello"]) {
     await handleUpdate(d, {message: {message_id: 1, chat: {id: GROUP, type: "supergroup", title: "G"}, from: {id: USER}, text}});
   }
   assert.equal(calls.filter((c) => c.method !== "getMe").length, 0);

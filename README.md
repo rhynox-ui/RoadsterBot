@@ -40,6 +40,24 @@ The Telegram menu shows the everyday commands; everything below also works as a 
 In a chat with several tokens, put the token at the end (`/minbuy 50 $ROADSTER`); without it the setting applies to all tokens there.
 Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins can change anything; the bot checks on every change.
 
+**Raids**
+
+- **Post any X link** in the group: the bot replies with the post's likes / reposts / replies and buttons
+  **⚔️ Start Raid**, **🔒 Raid + Lock**, **🔥 Double targets**, **✖️ Dismiss** (admins only). Once per post per 10 minutes.
+  Turn this off with `/autoraid off`.
+- Or `/raid <link> 50 30 20 10 45m lock` (likes, reposts, replies, bookmarks, time, lock). Missing values use the chat's
+  defaults, set with `/raidset 50 30 20 10 30m` (start: 20 likes, 10 reposts, 10 replies, 30 minutes).
+- The raid card has **Like / Repost / Reply / Open post** buttons and progress bars that update by themselves
+  (about every 30 seconds). When every target is hit: **Raid complete** + thank-you; when time runs out: **time is up**.
+  `/endraid` stops it any time.
+- **Lock**: members can't write until the raid ends; the old chat permissions are put back after.
+  Needs the bot to be admin with the "Ban users" right.
+- Counts come from free public X mirrors (fxtwitter, vxtwitter backup), no X API key.
+- Raids never slow down buy alerts: they're checked next to the buy scan, card edits are spaced 30 s apart,
+  and buy alerts still post while the chat is locked (the bot is admin).
+
+To see X links that aren't commands, the bot must be **admin** in the group (or turn privacy mode off in @BotFather).
+
 **Quick replies** (anyone can ask; the command or just the word): `/ca`, `/buy` and `/chart` come from the token, and every alert
 button answers too (a button called Website = `/website`). Admins add more with `/filter website https://…` (or `/filter rules` as a
 reply to a message), list them with `/filters` and remove them with `/stopfilter website`. They show at the top of that group's `/` menu.

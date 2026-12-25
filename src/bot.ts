@@ -7,6 +7,7 @@ import {buttons, caption, esc, money, short, type Alert, type Watch} from "./for
 import {coreUsd, dexName, ensureToken, getToken, markMemeko, memekoCurve, refreshPools, searchMemeko} from "./market";
 import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from "./settings";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
+import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
@@ -275,6 +276,8 @@ export const GROUP_COMMANDS = [
   {command: "media", description: "Reply to a gif, video or photo"},
   {command: "emoji", description: "Buy emoji"},
   {command: "sells", description: "Sell alerts on or off"},
+  {command: "raid", description: "Start a raid on an X post"},
+  {command: "endraid", description: "End the raid"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "filter", description: "Add a reply, like /website"},
   {command: "filters", description: "All replies here"},
@@ -286,7 +289,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "autoraid", "raidset", ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -358,6 +361,13 @@ export function helpText(): string {
     "/price, /mcap, /holders on or off",
     "/buttons Website - https://…",
     "",
+    "<b>Raids</b>",
+    "/raid link 50 30 20: likes, reposts, replies",
+    "Add <code>10</code> more for bookmarks, <code>45m</code> for time, <code>lock</code> to lock the chat",
+    "/endraid: stop the raid",
+    "Post any X link and I offer a raid (/autoraid on or off)",
+    "/raidset 50 30 20 10 30m: default targets here",
+    "",
     "<b>Roadster game</b> (anyone can ask)",
     "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
     "",
@@ -405,12 +415,71 @@ async function onMembership(d: Deps, cm: any) {
   const group = cm.chat?.type === "group" || cm.chat?.type === "supergroup";
   const before = cm.old_chat_member?.status;
   if (group && (status === "member" || status === "administrator") && before !== "member" && before !== "administrator") {
-    await d.tg.send(chatId, "👋 Thanks for adding me! An admin can send /add to choose the token for buy alerts.\nSend /help for the guide.");
+    await d.tg.send(chatId, "👋 Thanks for adding me! An admin can send /add to choose the token for buy alerts.\nMake me admin and I also offer a raid when someone posts an X link.\nSend /help for the guide.");
   }
 }
 
 const MEDIA_OF = (m: Msg): [string, string] | null =>
   m?.animation ? ["animation", m.animation.file_id] : m?.video ? ["video", m.video.file_id] : m?.photo?.length ? ["photo", m.photo[m.photo.length - 1].file_id] : null;
+
+const RAID_ASK_MS = 10 * 60_000;
+
+/**
+ * /raid without a link: ask for it as a reply. Telegram always shows the bot replies to its own
+ * messages, even when the bot isn't admin, so this works in every group.
+ */
+async function askRaidLink(d: Deps, chatId: string, replyTo: number, args: string[]) {
+  const r = await d.tg.send(chatId, "⚔️ Reply to this message with the X post link.\nYou can add targets after it: <code>link 50 30 20</code> (likes, reposts, replies).", {
+    reply_to_message_id: replyTo,
+    reply_markup: {force_reply: true, selective: true, input_field_placeholder: "Paste the X post link"},
+  });
+  const id = (r.result as {message_id?: number} | undefined)?.message_id;
+  if (r.ok && id) await setMeta(d.db, `raidask:${chatId}:${id}`, args.join(" "), d.now ?? Date.now());
+}
+
+async function answerRaidAsk(d: Deps, m: Msg, chatId: string, text: string, bot: string): Promise<boolean> {
+  const to = m.reply_to_message;
+  if (!to?.message_id || !to.from?.is_bot || (bot && lc(to.from.username ?? "") !== lc(bot))) return false;
+  const key = `raidask:${chatId}:${to.message_id}`;
+  const ask = await getMeta(d.db, key);
+  const now = d.now ?? Date.now();
+  if (!ask || now - ask.ts > RAID_ASK_MS) return false;
+  if (!findPost(text)) {
+    await d.tg.send(chatId, "That's not an X post link. Reply again with a link like <code>https://x.com/name/status/123…</code>", {reply_to_message_id: m.message_id});
+    return true;
+  }
+  const fromAdmin = m.sender_chat?.id === m.chat.id || m.from?.id === ANON_ADMIN || (await isAdmin(d, chatId, m.from?.id));
+  if (!fromAdmin) {
+    await d.tg.send(chatId, "Only admins can start a raid.", {reply_to_message_id: m.message_id});
+    return true;
+  }
+  await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(key).run();
+  const words = [...text.split(/\s+/).filter(Boolean), ...ask.value.split(/\s+/).filter(Boolean)];
+  const req = parseRaid(words, await chatRaidDefaults(d.db, chatId));
+  if ("error" in req) {
+    await d.tg.send(chatId, req.error);
+    return true;
+  }
+  const err = await startRaid(d.db, d.tg, chatId, req, now);
+  if (err) await d.tg.send(chatId, err);
+  return true;
+}
+
+/** Someone posted an X link: show the post's numbers and Start Raid buttons (admins tap). */
+async function offerRaid(d: Deps, m: Msg, chatId: string, text: string) {
+  const post = findPost(text);
+  if (!post) return;
+  if ((await getMeta(d.db, `autoraid:${chatId}`))?.value === "0") return;
+  if (await activeRaid(d.db, chatId)) return;
+  // Once per post per chat every 10 minutes, so links don't flood the chat.
+  const now = d.now ?? Date.now();
+  const key = `offer:${chatId}:${post.tweetId}`;
+  const seen = await getMeta(d.db, key);
+  if (seen && now - seen.ts < 10 * 60_000) return;
+  await setMeta(d.db, key, "1", now);
+  const counts = await fetchCounts(post.tweetId);
+  await d.tg.send(chatId, offerText(counts, await chatRaidDefaults(d.db, chatId)), {reply_to_message_id: m.message_id, reply_markup: offerButtons(post.tweetId)});
+}
 
 async function onGroup(d: Deps, m: Msg) {
   const text: string = m.text ?? m.caption ?? "";
@@ -430,8 +499,11 @@ async function onGroup(d: Deps, m: Msg) {
   if (!c || !RESERVED.has(c.cmd)) {
     // Quick replies: "/website", or just "Website" as the whole message. Channels only answer commands.
     const word = c ? c.cmd : m.chat.type === "channel" || text.startsWith("/") || text.length > 32 ? "" : text;
-    if (word) await answerQuick(replies, chatId, m.message_id, word, RESERVED);
-    return;
+    if (word && (await answerQuick(replies, chatId, m.message_id, word, RESERVED))) return;
+    if (c) return;
+    // A reply to the bot's "send the X link" question starts the raid straight away.
+    if (await answerRaidAsk(d, m, chatId, text, bot)) return;
+    return offerRaid(d, m, chatId, text);
   }
   await saveChat(d, m.chat);
   const say = (t: string, extra: Record<string, unknown> = {}) => d.tg.send(chatId, t, extra);
@@ -466,6 +538,39 @@ async function onGroup(d: Deps, m: Msg) {
       return;
     }
     await say("🛠 Tap below to add your token for the buy bot.", {reply_markup: {inline_keyboard: [[{text: "➡️ Add Token", url: deepLink(bot, "g", chatId)}]]}});
+    return;
+  }
+  if (c.cmd === "autoraid") {
+    const v = (c.args[0] ?? "").toLowerCase();
+    if (v !== "on" && v !== "off") return void (await say("Send <code>/autoraid on</code> or <code>/autoraid off</code>: offer a raid when someone posts an X link."));
+    await setMeta(d.db, `autoraid:${chatId}`, v === "on" ? "1" : "0");
+    await say(v === "on" ? "✅ I'll offer a raid when an X link is posted here." : "Raid offers on X links are off. /raid still works.");
+    return;
+  }
+  if (c.cmd === "raidset") {
+    if (!c.args.length) return void (await say(`Raid targets here: ${optionsText(await chatRaidDefaults(d.db, chatId))}\nChange with <code>/raidset 50 30 20 10 30m lock</code> (likes, reposts, replies, bookmarks, time, lock).`));
+    const o = parseOptions(c.args);
+    if ("error" in o) return void (await say(o.error));
+    await setMeta(d.db, `raiddef:${chatId}`, JSON.stringify(o));
+    await say(`✅ Raid targets here: ${optionsText(o)}`);
+    return;
+  }
+  if (c.cmd === "raid") {
+    let args = c.args;
+    // /raid sent as a reply to a message with an X link uses that link.
+    if (!args.some((a) => findPost(a))) {
+      const p = findPost(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "");
+      if (p) args = [p.url, ...args];
+    }
+    if (!args.some((a) => findPost(a))) return askRaidLink(d, chatId, m.message_id, args);
+    const req = parseRaid(args, await chatRaidDefaults(d.db, chatId));
+    if ("error" in req) return void (await say(req.error));
+    const err = await startRaid(d.db, d.tg, chatId, req, d.now ?? Date.now());
+    if (err) await say(err);
+    return;
+  }
+  if (c.cmd === "endraid" || c.cmd === "stopraid") {
+    if (!(await endRaid(d.db, d.tg, chatId, d.now ?? Date.now()))) await say("No raid is running here.");
     return;
   }
   if (c.cmd === "filter") {
@@ -694,6 +799,29 @@ async function onCallback(d: Deps, q: any) {
     if (!page) return;
     const r = msgId ? await d.tg.call("editMessageText", {chat_id: where, message_id: msgId, text: page.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: page.markup}) : {ok: false};
     if (!r.ok && !/not modified/i.test(String((r as {description?: string}).description ?? ""))) await d.tg.send(where, page.text, {reply_markup: page.markup});
+    return;
+  }
+  const rm = /^r:([sldx]):(\d{5,25})$/.exec(data);
+  if (rm) {
+    const chatId = String(q.message?.chat?.id ?? "");
+    if (!chatId || !(await isAdmin(d, chatId, userId))) return void (await answer("Only admins can start a raid."));
+    if (rm[1] === "x") {
+      await answer();
+      await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
+      return;
+    }
+    const base: RaidOptions = await chatRaidDefaults(d.db, chatId);
+    const t = base.targets;
+    const o: RaidOptions =
+      rm[1] === "d"
+        ? {...base, targets: {likes: t.likes * 2, retweets: t.retweets * 2, replies: t.replies * 2, bookmarks: t.bookmarks * 2}}
+        : {...base, lock: rm[1] === "l" ? true : base.lock};
+    const from = findPost(q.message?.reply_to_message?.text ?? q.message?.reply_to_message?.caption ?? "");
+    const url = from?.tweetId === rm[2] ? from.url : `https://x.com/i/web/status/${rm[2]}`;
+    const err = await startRaid(d.db, d.tg, chatId, {tweetId: rm[2], url, ...o}, d.now ?? Date.now());
+    if (err) return void (await answer(err.replace(/<[^>]+>/g, "")));
+    await answer("Raid started ⚔️");
+    await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
     return;
   }
   // Leaderboard: pages and tabs open in the same message, for anyone.

@@ -89,6 +89,32 @@ CREATE TABLE IF NOT EXISTS filters (
 );
 `;
 
+/** Raids table (migrations/0004). */
+export const RAIDS_TABLE = `
+CREATE TABLE IF NOT EXISTS raids (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  tweet_id TEXT NOT NULL,
+  tweet_url TEXT NOT NULL,
+  t_likes INTEGER NOT NULL DEFAULT 0,
+  t_retweets INTEGER NOT NULL DEFAULT 0,
+  t_replies INTEGER NOT NULL DEFAULT 0,
+  t_bookmarks INTEGER NOT NULL DEFAULT 0,
+  likes INTEGER NOT NULL DEFAULT 0,
+  retweets INTEGER NOT NULL DEFAULT 0,
+  replies INTEGER NOT NULL DEFAULT 0,
+  bookmarks INTEGER NOT NULL DEFAULT 0,
+  message_id INTEGER,
+  lock INTEGER NOT NULL DEFAULT 0,
+  saved_perms TEXT,
+  started_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS raids_active ON raids(status, chat_id);
+`;
+
 let ready: Promise<void> | null = null;
 
 /** Creates any missing tables, once per Worker instance. */
@@ -97,6 +123,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
     .batch(schemaStatements().map((s) => db.prepare(s)))
     .then(() => addColumns(db))
     .then(() => db.prepare(FILTERS_TABLE.trim().replace(/;$/, "")).run())
+    .then(() => db.batch(RAIDS_TABLE.split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s))))
     .then(() => undefined)
     .catch((e) => {
       ready = null;
