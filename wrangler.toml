@@ -1,0 +1,29 @@
+name = "roadsterbot"
+main = "src/index.ts"
+workers_dev = true
+preview_urls = false
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+# Settings added in the Cloudflare dashboard (like PUBLIC_URL) are kept on every deploy.
+keep_vars = true
+
+# Every minute. Each run watches Core for about 50 seconds, so buys show within a few seconds.
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "roadster-buybot"
+# database_id is filled in by Cloudflare on the first deploy (automatic provisioning).
+migrations_dir = "migrations"
+
+[vars]
+# memeko.fun's bonding curve on Core, and the block of its first launch.
+CURVE = "0x8692374f762a228f14c9d8fe83cbfc25262ac0b1"
+START_BLOCK = "40742760"
+MEMEKO_SITE = "https://www.memeko.fun"
+
+# Secrets (never in this file, never in chat):
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN        # from @BotFather
+#   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # any long random text
+#   npx wrangler secret put CORE_RPC_URL              # optional: your own Core RPC (the free public one is used without it)

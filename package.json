@@ -1,0 +1,24 @@
+{
+  "name": "roadster-buybot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --import tsx --test --test-reporter=spec test/*.test.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261114.1",
+    "@types/node": "22.20.8",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "wrangler": "4.162.0"
+  },
+  "dependencies": {
+    "viem": "2.57.19"
+  },
+  "overrides": {
+    "ws": "8.23.3"
+  }
+}
