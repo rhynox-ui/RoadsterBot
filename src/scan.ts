@@ -8,11 +8,7 @@ import {buttons, caption, passes, type Alert, type Watch} from "./format";
 import {memekoHolders, syncHolders} from "./holders";
 import {curveNumbers, dexName, ensurePool, ensureToken, geckoHolders, getToken, markMemeko, memekoCurve, POOL_REFRESH_MS, quoteUsd, refreshPools, type PoolRow} from "./market";
 import {webhookToken, type Telegram} from "./telegram";
-import {pollRaids, RAID_POLL_MS} from "./raid";
 import {GROUP_COMMANDS} from "./bot";
-import {GUARD_COMMANDS, guardCron} from "./guard";
-
-const ALL_COMMANDS = [...GROUP_COMMANDS, ...GUARD_COMMANDS];
 
 export interface ScanDeps {
   env: Env;
@@ -301,7 +297,7 @@ export async function pollOnce(d: ScanDeps, sentPerChat: Map<string, number>): P
 export async function ensureWebhook(env: Env, db: D1Database, tg: Telegram, base: string): Promise<boolean> {
   const url = `${base.replace(/\/+$/, "")}/telegram`;
   // Saved with the command list, so a new command list is sent to Telegram too.
-  const mark = `${url}|${ALL_COMMANDS.map((c) => c.command).join(",")}`;
+  const mark = `${url}|${GROUP_COMMANDS.map((c) => c.command).join(",")}`;
   const have = await getMeta(db, "webhook");
   if (have?.value === mark) return true;
   const r = await tg.call("setWebhook", {
@@ -316,7 +312,7 @@ export async function ensureWebhook(env: Env, db: D1Database, tg: Telegram, base
     return false;
   }
   await tg.call("setMyCommands", {
-    commands: ALL_COMMANDS,
+    commands: GROUP_COMMANDS,
   });
   await setMeta(db, "webhook", mark);
   await db.prepare("DELETE FROM meta WHERE key = 'webhook_error'").run();
@@ -333,7 +329,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     if (base) {
       await ensureWebhook(d.env, d.db, d.tg, base).catch((e) => setMeta(d.db, "webhook_error", String((e as Error)?.message ?? e).slice(0, 200)));
     }
-    // A chain problem here must not stop raids or later polls.
+    // A chain problem here must not stop later polls.
     await d.client
       .getBlockNumber()
       .then(async (head) => {
@@ -344,10 +340,6 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     await refreshOneStalePool(d, started).catch(() => undefined);
     await d.db.prepare("DELETE FROM sent WHERE ts < ?").bind(started - 2 * 86400_000).run();
     const sentPerChat = new Map<string, number>();
-    let lastRaidPoll = 0;
-    let raidJob: Promise<unknown> | null = null;
-    // Group tools (join-check timeouts, timed deletes, repeating posts) also run beside the buy scan.
-    const guardJob = guardCron({db: d.db, tg: d.tg}).catch((e) => console.log("guard", String((e as Error)?.message ?? e)));
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();
       try {
@@ -355,19 +347,10 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
       } catch (e) {
         console.log("poll", String((e as Error)?.message ?? e));
       }
-      // Raids run next to the buy scan, never in front of it: a slow X mirror can't delay buy alerts.
-      if (!raidJob && Date.now() - lastRaidPoll >= RAID_POLL_MS) {
-        lastRaidPoll = Date.now();
-        raidJob = pollRaids(d.db, d.tg)
-          .catch((e) => console.log("raids", String((e as Error)?.message ?? e)))
-          .finally(() => (raidJob = null));
-      }
       const wait = pollMs - (Date.now() - t0);
       if (Date.now() - started + Math.max(wait, 0) >= budgetMs) break;
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
-    if (raidJob) await raidJob;
-    await guardJob;
   } finally {
     await releaseLock(d.db, "scan");
   }

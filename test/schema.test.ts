@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {DatabaseSync} from "node:sqlite";
-import {ADDED_COLUMNS, ADDED_TABLES, GROUP_TABLES, ensureSchema, SCHEMA, schemaStatements} from "../src/schema";
+import {ADDED_COLUMNS, ensureSchema, SCHEMA, schemaStatements} from "../src/schema";
 import {memoryD1} from "./helpers";
 
 const strip = (s: string) => s.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
@@ -30,12 +30,4 @@ test("added columns = migration 0002, and adding them again is fine", async () =
   await ensureSchema(db);
   const cols = (await db.prepare("PRAGMA table_info(watches)").all<{name: string}>()).results.map((c) => c.name);
   for (const c of ["show_mcap", "show_holders", "ignore_mev", "min_mcap", "max_mcap", "links"]) assert.ok(cols.includes(c), c);
-});
-
-test("raids table = migration 0003", () => {
-  assert.equal(strip(ADDED_TABLES), strip(readFileSync(new URL("../migrations/0003_raids.sql", import.meta.url), "utf8")));
-});
-
-test("group tools tables = migration 0004", () => {
-  assert.equal(strip(GROUP_TABLES), strip(readFileSync(new URL("../migrations/0004_group_tools.sql", import.meta.url), "utf8")));
 });

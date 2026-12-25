@@ -5,10 +5,8 @@ import {chatWatches, getMeta, setMeta} from "./db";
 import type {Env} from "./env";
 import {buttons, caption, esc, money, short, type Alert, type Watch} from "./format";
 import {coreUsd, dexName, ensureToken, getToken, markMemeko, memekoCurve, refreshPools, searchMemeko} from "./market";
-import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions} from "./raid";
 import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from "./settings";
 import {guideMenu, guidePage} from "./guide";
-import {checkMessage, filterTrigger, getSettings, guardCommand, guardKeyboard, guardMenuText, guardToggle, isGuardCommand, noteTrigger, onJoin, onVerifyTap, senderIsAdmin} from "./guard";
 import type {Telegram} from "./telegram";
 
 export interface Deps {
@@ -86,11 +84,6 @@ const setSession = (d: Deps, userId: number, s: Session) => setMeta(d.db, `sess:
 async function chatTitle(d: Deps, chatId: string): Promise<string> {
   const row = await d.db.prepare("SELECT title FROM chats WHERE chat_id = ?").bind(chatId).first<{title: string}>();
   return row?.title || chatId;
-}
-
-async function chatType(d: Deps, chatId: string): Promise<string> {
-  const row = await d.db.prepare("SELECT type FROM chats WHERE chat_id = ?").bind(chatId).first<{type: string}>();
-  return row?.type ?? "";
 }
 
 async function saveChat(d: Deps, chat: {id: number | string; title?: string; type?: string}) {
@@ -239,7 +232,6 @@ async function listView(d: Deps, chatId: string) {
   const title = await chatTitle(d, chatId);
   const rows = ws.map((w) => [{text: `${w.paused ? "⏸" : "🟢"} ${w.token === "*" ? "All memeko tokens" : `$${w.symbol}`}`, callback_data: `w:${w.id}:open`}]);
   rows.push([{text: "➕ Add Token", callback_data: `c:add:${chatId}`}]);
-  if ((await chatType(d, chatId)) !== "channel") rows.push([{text: "🛡 Group protection", callback_data: `gs:${chatId}`}]);
   const text = ws.length ? `📋 <b>Tokens in ${esc(title)}</b>\nTap one to change its settings.` : `No tokens in ${esc(title)} yet.`;
   return {text, markup: {inline_keyboard: rows}};
 }
@@ -272,32 +264,19 @@ const COMMAND_FIELD: Record<string, FieldKey> = {
   buttons: "buttons",
 };
 
+/** The Telegram menu: everyday commands only. The other settings are buttons in /settings and still work when typed. */
 export const GROUP_COMMANDS = [
   {command: "add", description: "Watch a token (CA or $TICKER)"},
   {command: "remove", description: "Stop a token"},
   {command: "list", description: "Tokens in this chat"},
   {command: "minbuy", description: "Min buy in $"},
-  {command: "whale", description: "Whale size in $ (or off)"},
-  {command: "emoji", description: "Buy emoji"},
-  {command: "step", description: "$ per emoji"},
   {command: "media", description: "Reply to a gif, video or photo"},
+  {command: "emoji", description: "Buy emoji"},
   {command: "sells", description: "Sell alerts on or off"},
-  {command: "minmcap", description: "Only buys above this market cap"},
-  {command: "maxmcap", description: "Only buys below this market cap"},
-  {command: "source", description: "all, curve or dex"},
-  {command: "mev", description: "Ignore MEV bots on or off"},
-  {command: "price", description: "Show price on or off"},
-  {command: "mcap", description: "Show market cap on or off"},
-  {command: "holders", description: "Show holders on or off"},
-  {command: "buttons", description: "Your own buttons (Text - link)"},
   {command: "pause", description: "Pause alerts"},
   {command: "resume", description: "Resume alerts"},
   {command: "test", description: "Send a test alert"},
-  {command: "raid", description: "Start a raid on an X post"},
-  {command: "endraid", description: "End the raid"},
-  {command: "raidset", description: "Default raid targets here"},
-  {command: "autoraid", description: "Offer a raid on X links (on or off)"},
-  {command: "settings", description: "Show config"},
+  {command: "settings", description: "All settings"},
   {command: "help", description: "How it works"},
 ];
 
@@ -371,35 +350,6 @@ export function helpText(): string {
     "/price, /mcap, /holders on or off",
     "/buttons Website - https://…",
     "",
-    "<b>Raids</b>",
-    "/raid link 50 30 20: likes, reposts, replies",
-    "Add <code>10</code> more for bookmarks, <code>45m</code> for time, <code>lock</code> to lock the chat",
-    "/endraid: stop the raid",
-    "Post any X link and I offer a raid (/autoraid on or off)",
-    "/raidset 50 30 20 10 30m: default targets here",
-    "",
-    "<b>Protection</b>",
-    "/protect: turn on the recommended set",
-    "/verify on: new members tap an emoji or get removed",
-    "/antilink · /antiscam · /antiforward on or off",
-    "/allowlink site.com · /block word · /flood 6",
-    "/cleanservice on: delete joined/left notices",
-    "/protection: show what's on",
-    "",
-    "<b>Moderation</b> (reply to a message)",
-    "/warn · /mute 1h · /kick · /ban · /purge",
-    "/unmute · /unban · /warns · /resetwarns",
-    "/warnlimit 3 · /warnaction mute, kick or ban",
-    "",
-    "<b>Welcome, rules, notes</b>",
-    "/welcome on · /setwelcome Hi {mention}!",
-    "/welcomebuttons Website - https://… · /welcomedelete 5m",
-    "/setrules … · /rules",
-    "/save ca 0x… then anyone types <code>#ca</code> · /notes",
-    "/filter chart https://… (auto-reply) · /filters",
-    "/schedule 6h text (repeating post) · /schedules",
-    "/setlog -100…: admin log channel · /id",
-    "",
     "<b>Other</b>",
     "/pause · /resume · /test",
     "",
@@ -435,101 +385,24 @@ async function onMembership(d: Deps, cm: any) {
     return;
   }
   if (status === "member" || status === "administrator") await saveChat(d, cm.chat);
-  // In groups, tell people the bot needs admin to see links and stop spam.
+  // Groups: the bot only needs to be a member to post. Say what to do next, once.
   const group = cm.chat?.type === "group" || cm.chat?.type === "supergroup";
   const before = cm.old_chat_member?.status;
-  if (group && status === "member" && before !== "administrator") {
-    await d.tg.send(chatId, "👋 Thanks for adding me! Please <b>make me admin</b> (Delete messages, Ban users, Restrict members).\nWithout admin I only see commands: X links aren't spotted and spam isn't removed.\nSend /help for the guide.");
-  } else if (group && status === "administrator" && before !== "administrator") {
-    const p = cm.new_chat_member ?? {};
-    const missing = [p.can_delete_messages ? "" : "Delete messages", p.can_restrict_members ? "" : "Ban users / Restrict members"].filter(Boolean);
-    await d.tg.send(chatId, `✅ I'm admin now: X links get a raid offer and protection can work (send /protect).${missing.length ? `\n⚠️ Please also turn on: ${missing.join(", ")}.` : ""}`);
+  if (group && (status === "member" || status === "administrator") && before !== "member" && before !== "administrator") {
+    await d.tg.send(chatId, "👋 Thanks for adding me! An admin can send /add to choose the token for buy alerts.\nSend /help for the guide.");
   }
 }
 
 const MEDIA_OF = (m: Msg): [string, string] | null =>
   m?.animation ? ["animation", m.animation.file_id] : m?.video ? ["video", m.video.file_id] : m?.photo?.length ? ["photo", m.photo[m.photo.length - 1].file_id] : null;
 
-const RAID_ASK_MS = 10 * 60_000;
-
-/**
- * /raid without a link: ask for it as a reply. Telegram always shows the bot replies to its own
- * messages, even when the bot isn't admin, so this works in every group.
- */
-async function askRaidLink(d: Deps, chatId: string, replyTo: number, args: string[]) {
-  const r = await d.tg.send(chatId, "⚔️ Reply to this message with the X post link.\nYou can add targets after it: <code>link 50 30 20</code> (likes, reposts, replies).", {
-    reply_to_message_id: replyTo,
-    reply_markup: {force_reply: true, selective: true, input_field_placeholder: "Paste the X post link"},
-  });
-  const id = (r.result as {message_id?: number} | undefined)?.message_id;
-  if (r.ok && id) await setMeta(d.db, `raidask:${chatId}:${id}`, args.join(" "), d.now ?? Date.now());
-}
-
-async function answerRaidAsk(d: Deps, m: Msg, chatId: string, text: string, bot: string): Promise<boolean> {
-  const to = m.reply_to_message;
-  if (!to?.message_id || !to.from?.is_bot || (bot && lc(to.from.username ?? "") !== lc(bot))) return false;
-  const key = `raidask:${chatId}:${to.message_id}`;
-  const ask = await getMeta(d.db, key);
-  const now = d.now ?? Date.now();
-  if (!ask || now - ask.ts > RAID_ASK_MS) return false;
-  if (!findPost(text)) {
-    await d.tg.send(chatId, "That's not an X post link. Reply again with a link like <code>https://x.com/name/status/123…</code>", {reply_to_message_id: m.message_id});
-    return true;
-  }
-  const fromAdmin = m.sender_chat?.id === m.chat.id || m.from?.id === ANON_ADMIN || (await isAdmin(d, chatId, m.from?.id));
-  if (!fromAdmin) {
-    await d.tg.send(chatId, "Only admins can start a raid.", {reply_to_message_id: m.message_id});
-    return true;
-  }
-  await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(key).run();
-  const words = [...text.split(/\s+/).filter(Boolean), ...ask.value.split(/\s+/).filter(Boolean)];
-  const req = parseRaid(words, await chatRaidDefaults(d.db, chatId));
-  if ("error" in req) {
-    await d.tg.send(chatId, req.error);
-    return true;
-  }
-  const err = await startRaid(d.db, d.tg, chatId, req, now);
-  if (err) await d.tg.send(chatId, err);
-  return true;
-}
-
-/** Someone posted an X link: show the post's numbers and Start Raid buttons (admins tap). */
-async function offerRaid(d: Deps, m: Msg, chatId: string, text: string) {
-  const post = findPost(text);
-  if (!post) return;
-  if ((await getMeta(d.db, `autoraid:${chatId}`))?.value === "0") return;
-  if (await activeRaid(d.db, chatId)) return;
-  // Once per post per chat every 10 minutes, so links don't flood the chat.
-  const now = d.now ?? Date.now();
-  const key = `offer:${chatId}:${post.tweetId}`;
-  const seen = await getMeta(d.db, key);
-  if (seen && now - seen.ts < 10 * 60_000) return;
-  await setMeta(d.db, key, "1", now);
-  const counts = await fetchCounts(post.tweetId);
-  await d.tg.send(chatId, offerText(counts, await chatRaidDefaults(d.db, chatId)), {reply_to_message_id: m.message_id, reply_markup: offerButtons(post.tweetId)});
-}
-
 async function onGroup(d: Deps, m: Msg) {
   const text: string = m.text ?? m.caption ?? "";
   const bot = await botUsername(d);
   const c = parseCommand(text, bot);
   const chatId = String(m.chat.id);
-  // Group tools (join check, anti-spam, moderation, notes …). Never lets an error stop the rest.
-  if (m.chat.type !== "channel") {
-    let handled = false;
-    try {
-      handled = await guardGroup(d, m, c);
-    } catch (e) {
-      console.log("guard error", String((e as Error)?.message ?? e));
-    }
-    if (handled) return;
-  }
-  if (!c) {
-    // A reply to the bot's "send the X link" question starts the raid straight away.
-    if (await answerRaidAsk(d, m, chatId, text, bot)) return;
-    return offerRaid(d, m, chatId, text);
-  }
-  const known = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "raid", "endraid", "stopraid", "autoraid", "raidset", ...Object.keys(COMMAND_FIELD)]);
+  if (!c) return;
+  const known = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", ...Object.keys(COMMAND_FIELD)]);
   if (!known.has(c.cmd)) return;
   await saveChat(d, m.chat);
   const say = (t: string, extra: Record<string, unknown> = {}) => d.tg.send(chatId, t, extra);
@@ -558,39 +431,6 @@ async function onGroup(d: Deps, m: Msg) {
       return;
     }
     await say("🛠 Tap below to add your token for the buy bot.", {reply_markup: {inline_keyboard: [[{text: "➡️ Add Token", url: deepLink(bot, "g", chatId)}]]}});
-    return;
-  }
-  if (c.cmd === "autoraid") {
-    const v = (c.args[0] ?? "").toLowerCase();
-    if (v !== "on" && v !== "off") return void (await say("Send <code>/autoraid on</code> or <code>/autoraid off</code>: offer a raid when someone posts an X link."));
-    await setMeta(d.db, `autoraid:${chatId}`, v === "on" ? "1" : "0");
-    await say(v === "on" ? "✅ I'll offer a raid when an X link is posted here." : "Raid offers on X links are off. /raid still works.");
-    return;
-  }
-  if (c.cmd === "raidset") {
-    if (!c.args.length) return void (await say(`Raid targets here: ${optionsText(await chatRaidDefaults(d.db, chatId))}\nChange with <code>/raidset 50 30 20 10 30m lock</code> (likes, reposts, replies, bookmarks, time, lock).`));
-    const o = parseOptions(c.args);
-    if ("error" in o) return void (await say(o.error));
-    await setMeta(d.db, `raiddef:${chatId}`, JSON.stringify(o));
-    await say(`✅ Raid targets here: ${optionsText(o)}`);
-    return;
-  }
-  if (c.cmd === "raid") {
-    let args = c.args;
-    // /raid sent as a reply to a message with an X link uses that link.
-    if (!args.some((a) => findPost(a))) {
-      const p = findPost(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "");
-      if (p) args = [p.url, ...args];
-    }
-    if (!args.some((a) => findPost(a))) return askRaidLink(d, chatId, m.message_id, args);
-    const req = parseRaid(args, await chatRaidDefaults(d.db, chatId));
-    if ("error" in req) return void (await say(req.error));
-    const err = await startRaid(d.db, d.tg, chatId, req, d.now ?? Date.now());
-    if (err) await say(err);
-    return;
-  }
-  if (c.cmd === "endraid" || c.cmd === "stopraid") {
-    if (!(await endRaid(d.db, d.tg, chatId, d.now ?? Date.now()))) await say("No raid is running here.");
     return;
   }
   const ws = await chatWatches(d.db, chatId);
@@ -650,37 +490,6 @@ async function onGroup(d: Deps, m: Msg) {
   }
   await saveField(d, ids, key, v.value);
   await say(`✅ ${FIELDS[key].label} for ${forWhom}: ${v.shown}`);
-}
-
-/**
- * Group tools for one message. Returns true when the message is done with
- * (removed as spam, a join, or a group-tools command).
- */
-async function guardGroup(d: Deps, m: Msg, c: {cmd: string; args: string[]; rest: string} | null): Promise<boolean> {
-  const chatId = String(m.chat.id);
-  const g = {db: d.db, tg: d.tg, now: d.now};
-  const s = await getSettings(d.db, chatId, d.now);
-  if (m.new_chat_members?.length) {
-    await onJoin(g, m, s);
-    return true;
-  }
-  if (m.left_chat_member) {
-    if (s.cleanService) await d.tg.call("deleteMessage", {chat_id: chatId, message_id: m.message_id});
-    return true;
-  }
-  const checks = s.antilink || s.antiforward || s.antiscam || s.blocklist.length > 0 || s.flood > 0;
-  let admin: boolean | null = null;
-  const adminNow = async () => (admin ??= await senderIsAdmin(g, m));
-  if (checks && !(await adminNow()) && (await checkMessage(g, m, s))) return true;
-  if (c && isGuardCommand(c.cmd)) {
-    await saveChat(d, m.chat);
-    return guardCommand(g, m, c.cmd, c.args, c.rest, await adminNow());
-  }
-  if (!c) {
-    if (await noteTrigger(g, m)) return true;
-    if (await filterTrigger(g, m)) return true;
-  }
-  return false;
 }
 
 /** Checks the person is an admin of the chat and the bot is in it; starts the setup there. */
@@ -810,50 +619,6 @@ async function onCallback(d: Deps, q: any) {
     if (!page) return;
     const r = msgId ? await d.tg.call("editMessageText", {chat_id: where, message_id: msgId, text: page.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: page.markup}) : {ok: false};
     if (!r.ok && !/not modified/i.test(String((r as {description?: string}).description ?? ""))) await d.tg.send(where, page.text, {reply_markup: page.markup});
-    return;
-  }
-  const vm = /^v:(\d{1,15}):([0-5])$/.exec(data);
-  if (vm) return onVerifyTap({db: d.db, tg: d.tg, now: d.now}, q, Number(vm[1]), Number(vm[2]));
-  const gr = /^gr:(-?\d{1,20})$/.exec(data);
-  if (gr) {
-    const rules = (await getSettings(d.db, gr[1], d.now)).rules;
-    if (!rules) return void (await answer("No rules set."));
-    const plainRules = rules.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    if (plainRules.length <= 190) return void (await d.tg.call("answerCallbackQuery", {callback_query_id: q.id, text: plainRules, show_alert: true}));
-    const sent = await d.tg.send(me, `📜 <b>Rules</b>\n\n${rules}`);
-    return void (await answer(sent.ok ? "Sent you the rules in private." : "Open a private chat with me first, then tap again."));
-  }
-  const gm = /^g([st]):(-?\d{1,20})(?::([a-zA-Z]+))?$/.exec(data);
-  if (gm) {
-    const chatId = gm[2];
-    if (!(await isAdmin(d, chatId, userId))) return void (await answer("Only admins of that chat can do this."));
-    const s = gm[1] === "t" && gm[3] ? await guardToggle(d.db, chatId, gm[3], d.now) : await getSettings(d.db, chatId, d.now);
-    await answer(gm[1] === "t" ? "Saved" : undefined);
-    if (!s) return;
-    await d.tg.call("editMessageText", {chat_id: me, message_id: msgId, text: guardMenuText(await chatTitle(d, chatId), s), parse_mode: "HTML", reply_markup: guardKeyboard(chatId, s)});
-    return;
-  }
-  const rm = /^r:([sldx]):(\d{5,25})$/.exec(data);
-  if (rm) {
-    const chatId = String(q.message?.chat?.id ?? "");
-    if (!chatId || !(await isAdmin(d, chatId, userId))) return void (await answer("Only admins can start a raid."));
-    if (rm[1] === "x") {
-      await answer();
-      await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
-      return;
-    }
-    const base: RaidOptions = await chatRaidDefaults(d.db, chatId);
-    const t = base.targets;
-    const o: RaidOptions =
-      rm[1] === "d"
-        ? {...base, targets: {likes: t.likes * 2, retweets: t.retweets * 2, replies: t.replies * 2, bookmarks: t.bookmarks * 2}}
-        : {...base, lock: rm[1] === "l" ? true : base.lock};
-    const from = findPost(q.message?.reply_to_message?.text ?? q.message?.reply_to_message?.caption ?? "");
-    const url = from?.tweetId === rm[2] ? from.url : `https://x.com/i/web/status/${rm[2]}`;
-    const err = await startRaid(d.db, d.tg, chatId, {tweetId: rm[2], url, ...o}, d.now ?? Date.now());
-    if (err) return void (await answer(err.replace(/<[^>]+>/g, "")));
-    await answer("Raid started ⚔️");
-    await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
     return;
   }
   const cm = /^c:(add|list):(-?\d{1,20})$/.exec(data);

@@ -15,7 +15,6 @@ const ROADSTER = "0x9bef3427e345dede701f75d3255e8e329df7e7fe";
 const OTHER = "0x5555555555555555555555555555555555555555";
 const WCORE = "0x40375c92d9faf44d2f9db9bd9ba41a3317a2404f";
 const PAIR = "0x2d2198b540785e7df4aa80aeac6fe026bfeb8e9c";
-const E18 = 10n ** 18n;
 const routes = {"/pools?page=1": {data: []}};
 
 function setup(logs: any[] = []) {
@@ -210,7 +209,7 @@ test("webhook: connects itself, and sends the command list again when it changes
   assert.equal(hook.body.secret_token, await webhookToken("secret"));
   assert.match(hook.body.secret_token, /^[0-9a-f]{64}$/, "only characters Telegram allows");
   const cmds = calls.find((c) => c.method === "setMyCommands")!.body.commands.map((c: any) => c.command);
-  for (const c of ["add", "remove", "list", "minbuy", "emoji", "step", "media", "sells", "pause", "resume", "settings", "help", "whale", "minmcap", "maxmcap", "mev", "buttons", "test"]) assert.ok(cmds.includes(c), c);
+  assert.deepEqual(cmds, ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "pause", "resume", "test", "settings", "help"]);
   const n = calls.length;
   await ensureWebhook(d.env, db, d.tg, "https://roadsterbot.example.workers.dev");
   assert.equal(calls.length, n, "no calls when nothing changed");

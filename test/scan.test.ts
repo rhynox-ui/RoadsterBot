@@ -5,7 +5,7 @@ import {curveAbi, erc20Abi, FACTORIES, swapV2Abi, swapV3Abi} from "../src/chain"
 import {chatWatches, setMeta} from "../src/db";
 import {memekoHolders, syncHolders} from "../src/holders";
 import {getToken, POOL_REFRESH_MS} from "../src/market";
-import {backfillLaunches, pollOnce} from "../src/scan";
+import {backfillLaunches, pollOnce, runScan} from "../src/scan";
 import {curveLog, CURVE_ROW, env, fakeClient, fakeTelegram, makeLog, memoryD1, mockFetch, VAULT} from "./helpers";
 
 const GROUP = "-1001";
@@ -252,6 +252,19 @@ test("GeckoTerminal down: pools still come from the exchanges themselves, and it
     assert.equal(p.dex, "archerswap");
     const s = await db.prepare("SELECT scanned_at FROM pool_scans WHERE token = ?").bind(OTHER).first<any>();
     assert.equal(s.scanned_at, now - POOL_REFRESH_MS + 30 * 60_000);
+  } finally {
+    m.restore();
+  }
+});
+
+test("the every-minute run posts a buy by itself", async () => {
+  const m = mockFetch({});
+  try {
+    const {d, db, calls} = setup([curveBuy(100n, 995)]);
+    await addWatch(d, GROUP, ROADSTER);
+    await setMeta(db, "cursor", "990");
+    await runScan({env: d.env, db, tg: d.tg, client: d.client}, 300, 100);
+    assert.equal(alerts(calls, GROUP).length, 1);
   } finally {
     m.restore();
   }
