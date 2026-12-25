@@ -97,6 +97,8 @@ export const GUIDE: GuidePage[] = [
       "/chart: the chart",
       "Your alert buttons too: a button called Website answers to /website.",
       "",
+      "/leaderboard: top drivers in the Roadster game, free mode and tournaments",
+      "",
       "<b>Add your own</b> (admins)",
       "<code>/filter website https://roadsterx.site</code>",
       "<code>/filter rules Be kind. No spam.</code>",

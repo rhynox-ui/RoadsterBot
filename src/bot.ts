@@ -6,7 +6,8 @@ import type {Env} from "./env";
 import {buttons, caption, esc, money, short, type Alert, type Watch} from "./format";
 import {coreUsd, dexName, ensureToken, getToken, markMemeko, memekoCurve, refreshPools, searchMemeko} from "./market";
 import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from "./settings";
-import {answerQuick, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
+import {freeView, leaderboardView, tourView} from "./leaderboard";
+import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
 
@@ -274,6 +275,7 @@ export const GROUP_COMMANDS = [
   {command: "media", description: "Reply to a gif, video or photo"},
   {command: "emoji", description: "Buy emoji"},
   {command: "sells", description: "Sell alerts on or off"},
+  {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "filter", description: "Add a reply, like /website"},
   {command: "filters", description: "All replies here"},
   {command: "pause", description: "Pause alerts"},
@@ -284,7 +286,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -356,6 +358,9 @@ export function helpText(): string {
     "/price, /mcap, /holders on or off",
     "/buttons Website - https://…",
     "",
+    "<b>Roadster game</b> (anyone can ask)",
+    "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
+    "",
     "<b>Replies</b> (anyone can ask)",
     "/ca · /buy · /chart: your token",
     "/filter website https://…: add your own",
@@ -413,6 +418,15 @@ async function onGroup(d: Deps, m: Msg) {
   const c = parseCommand(text, bot);
   const chatId = String(m.chat.id);
   const replies = {db: d.db, tg: d.tg, site: d.env.MEMEKO_SITE, now: d.now};
+  const board = !c && m.chat.type !== "channel" && /^leaderboard$/i.test(text.trim());
+  if (board || c?.cmd === "leaderboard") {
+    const now = d.now ?? Date.now();
+    const arg = c?.args[0];
+    if (!(await mayAnswer(d.db, chatId, `leaderboard ${(arg ?? "").toLowerCase()}`, now))) return;
+    const v = await leaderboardView(d.db, arg, now);
+    await d.tg.send(chatId, v.text, {reply_markup: v.markup, reply_to_message_id: m.message_id});
+    return;
+  }
   if (!c || !RESERVED.has(c.cmd)) {
     // Quick replies: "/website", or just "Website" as the whole message. Channels only answer commands.
     const word = c ? c.cmd : m.chat.type === "channel" || text.startsWith("/") || text.length > 32 ? "" : text;
@@ -600,6 +614,11 @@ async function onPrivate(d: Deps, m: Msg) {
     await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
     return;
   }
+  if (c?.cmd === "leaderboard") {
+    const v = await leaderboardView(d.db, c.args[0], d.now ?? Date.now());
+    await d.tg.send(me, v.text, {reply_markup: v.markup});
+    return;
+  }
   if (c?.cmd === "help") {
     const g = guideMenu();
     await d.tg.send(me, g.text, {reply_markup: g.markup});
@@ -675,6 +694,15 @@ async function onCallback(d: Deps, q: any) {
     if (!page) return;
     const r = msgId ? await d.tg.call("editMessageText", {chat_id: where, message_id: msgId, text: page.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: page.markup}) : {ok: false};
     if (!r.ok && !/not modified/i.test(String((r as {description?: string}).description ?? ""))) await d.tg.send(where, page.text, {reply_markup: page.markup});
+    return;
+  }
+  // Leaderboard: pages and tabs open in the same message, for anyone.
+  const lb = /^lb:(free|tour):(\d{1,2})$/.exec(data);
+  if (lb) {
+    const now = d.now ?? Date.now();
+    const v = lb[1] === "free" ? await freeView(d.db, Number(lb[2]), now) : await tourView(d.db, now);
+    await answer();
+    if (msgId) await d.tg.call("editMessageText", {chat_id: String(q.message?.chat?.id ?? me), message_id: msgId, text: v.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: v.markup});
     return;
   }
   const cm = /^c:(add|list):(-?\d{1,20})$/.exec(data);

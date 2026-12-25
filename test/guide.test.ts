@@ -55,7 +55,7 @@ test("/help shows the topic menu in groups and private; buttons open pages in pl
 });
 
 test("a simple buy bot: a short menu, no raids or group tools, and X links or old commands get no reply", async () => {
-  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
+  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "leaderboard", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
   assert.doesNotMatch([helpText(), ...GUIDE.flatMap((p) => p.lines), guideMenu().text].join("\n"), /raid|protect|antilink|\/ban|\/warn|captcha/i);
   const {d, calls} = setup();
   for (const text of ["https://x.com/Roadcoredao/status/123456789", "/raid https://x.com/a/status/123456789", "/protect", "hello"]) {

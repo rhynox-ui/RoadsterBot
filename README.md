@@ -44,6 +44,9 @@ Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins
 button answers too (a button called Website = `/website`). Admins add more with `/filter website https://…` (or `/filter rules` as a
 reply to a message), list them with `/filters` and remove them with `/stopfilter website`. They show at the top of that group's `/` menu.
 
+**Game leaderboard** (anyone can ask): `/leaderboard` shows the Roadster game's top drivers with buttons for free mode and tournaments,
+`/leaderboard tournament` opens the tournaments, `/leaderboard name` shows one driver. It reads the website's public numbers.
+
 Each alert shows: $ value (and the coin paid), tokens, buyer (CoreScan link) and size (Shrimp → Whale), price, market cap,
 holders, bonding % or the DEX, the TX link, the CA, and the buttons **Buy**, **Chart** and **Copy CA**.
 

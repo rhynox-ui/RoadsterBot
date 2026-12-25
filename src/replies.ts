@@ -77,17 +77,22 @@ export async function quickReplies(d: Pick<ReplyDeps, "db" | "site">, chatId: st
   return [...out.values()];
 }
 
+/** False when this answer was just given, or the chat asked for too many in a minute. */
+export async function mayAnswer(db: D1Database, chatId: string, name: string, now: number): Promise<boolean> {
+  const key = `qr:${chatId}`;
+  const recent = (JSON.parse((await getMeta(db, key))?.value ?? "[]") as [string, number][]).filter(([, t]) => now - t < 60_000);
+  if (recent.length >= PER_MINUTE || recent.some(([n, t]) => n === name && now - t < REPEAT_MS)) return false;
+  await setMeta(db, key, JSON.stringify([...recent, [name, now]]), now);
+  return true;
+}
+
 /** Answers "/website" or "Website" (the whole message). Returns true when it was one of the chat's replies. */
 export async function answerQuick(d: ReplyDeps, chatId: string, messageId: number, word: string, reserved: ReadonlySet<string>): Promise<boolean> {
   const name = slug(word);
   if (!name || reserved.has(name)) return false;
   const r = (await quickReplies(d, chatId, reserved)).find((x) => x.name === name);
   if (!r) return false;
-  const now = d.now ?? Date.now();
-  const key = `qr:${chatId}`;
-  const recent = (JSON.parse((await getMeta(d.db, key))?.value ?? "[]") as [string, number][]).filter(([, t]) => now - t < 60_000);
-  if (recent.length >= PER_MINUTE || recent.some(([n, t]) => n === name && now - t < REPEAT_MS)) return true;
-  await setMeta(d.db, key, JSON.stringify([...recent, [name, now]]), now);
+  if (!(await mayAnswer(d.db, chatId, name, d.now ?? Date.now()))) return true;
   await d.tg.send(chatId, r.html, {reply_to_message_id: messageId});
   return true;
 }
