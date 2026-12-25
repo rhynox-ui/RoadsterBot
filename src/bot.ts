@@ -455,20 +455,28 @@ async function onGroup(d: Deps, m: Msg) {
     return;
   }
   if (c.cmd === "filter") {
-    const f = parseFilter(c.rest);
-    // "/filter rules" as a reply to a message saves that message's text.
-    const reply = f?.text || String(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "").trim();
-    if (!f || !reply) {
-      await say("Send the name, then the reply:\n<code>/filter website https://yoursite.com</code>\nThen anyone can send /website. Names use letters, numbers and _.");
-      return;
+    // Several can be sent in one message, each line starting with /filter.
+    const parts = c.rest.split(/\n\s*\/filter(?:@\w+)?(?=\s|$)/i);
+    const have = new Set(((await d.db.prepare("SELECT keyword FROM filters WHERE chat_id = ?").bind(chatId).all<{keyword: string}>()).results ?? []).map((x) => x.keyword));
+    const saved: string[] = [];
+    const problems = new Set<string>();
+    for (const part of parts) {
+      const f = parseFilter(part);
+      // "/filter rules" as a reply to a message saves that message's text.
+      const reply = f?.text || (parts.length === 1 ? String(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "").trim() : "");
+      if (!f || !reply) problems.add("Send the name, then the reply:\n<code>/filter website https://yoursite.com</code>\nThen anyone can send /website. Names use letters, numbers and _.");
+      else if (RESERVED.has(f.name)) problems.add(`/${f.name} is already one of my commands. Pick another name.`);
+      else if (reply.length > MAX_REPLY) problems.add(`/${f.name} is too long. Keep the reply under ${MAX_REPLY} characters.`);
+      else if (have.size >= MAX_FILTERS && !have.has(f.name)) problems.add(`This group already has ${MAX_FILTERS} replies. Remove one first with /stopfilter.`);
+      else {
+        await d.db.prepare("INSERT INTO filters (chat_id, keyword, reply) VALUES (?, ?, ?) ON CONFLICT(chat_id, keyword) DO UPDATE SET reply = excluded.reply").bind(chatId, f.name, reply).run();
+        have.add(f.name);
+        if (!saved.includes(f.name)) saved.push(f.name);
+      }
     }
-    if (RESERVED.has(f.name)) return void (await say(`/${f.name} is already one of my commands. Pick another name.`));
-    if (reply.length > MAX_REPLY) return void (await say(`That's too long. Keep the reply under ${MAX_REPLY} characters.`));
-    const have = (await d.db.prepare("SELECT keyword FROM filters WHERE chat_id = ?").bind(chatId).all<{keyword: string}>()).results ?? [];
-    if (have.length >= MAX_FILTERS && !have.some((x) => x.keyword === f.name)) return void (await say(`This group already has ${MAX_FILTERS} replies. Remove one first with /stopfilter.`));
-    await d.db.prepare("INSERT INTO filters (chat_id, keyword, reply) VALUES (?, ?, ?) ON CONFLICT(chat_id, keyword) DO UPDATE SET reply = excluded.reply").bind(chatId, f.name, reply).run();
-    await say(`✅ Saved. Send /${f.name} or just "${f.name}" to see it.`);
-    await syncMenu(replies, chatId, GROUP_COMMANDS, RESERVED);
+    const ok = saved.length ? [`✅ Saved: ${saved.map((n) => `/${n}`).join(", ")}\nSend the command, or just the word.`] : [];
+    await say([...ok, ...problems].join("\n\n"));
+    if (saved.length) await syncMenu(replies, chatId, GROUP_COMMANDS, RESERVED);
     return;
   }
   if (c.cmd === "stopfilter") {

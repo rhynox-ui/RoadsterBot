@@ -95,3 +95,21 @@ test("the group's own / menu lists its replies first, and is only sent when it c
   assert.equal(calls.length, n, "nothing changed");
   assert.ok(await getMeta(db, `menu:${GROUP}`));
 });
+
+test("two filters in one message, with capitals, are saved as two; addresses are tap-to-copy", async () => {
+  const {say} = await setup();
+  const r = await say(ADMIN, `/filter ca ${CA}\n\n/Filter X https://x.com/Roadcoredao`);
+  assert.equal(r.length, 1);
+  assert.match(r[0], /Saved: \/ca, \/x/);
+  assert.deepEqual(await say(USER, "/ca"), [`<code>${CA}</code>`]);
+  assert.deepEqual(await say(USER, "CA"), [`<code>${CA}</code>`]);
+  assert.deepEqual(await say(USER, "/X"), ["https://x.com/Roadcoredao"]);
+  // One bad line doesn't stop the good one, and a link holding an address stays a link.
+  const mixed = (await say(ADMIN, `/filter add hi\n/filter@RoadsterBuyBot page https://www.memeko.fun/token/${CA}/`))[0];
+  assert.match(mixed, /Saved: \/page/);
+  assert.match(mixed, /already one of my commands/);
+  assert.deepEqual(await say(USER, "/page"), [`https://www.memeko.fun/token/${CA}/`]);
+  // Normal text over several lines is still one reply.
+  await say(ADMIN, "/filter rules Be kind\nUse /filters to see more");
+  assert.deepEqual(await say(USER, "/rules"), ["Be kind\nUse /filters to see more"]);
+});

@@ -38,6 +38,9 @@ export function parseFilter(rest: string): {name: string; text: string} | null {
   return {name: raw, text: (m[2] ?? "").replace(/^[-–:|]\s+/, "").trim()};
 }
 
+/** Saved text, safe for Telegram. An address on its own becomes tap-to-copy (inside a link it's left alone). */
+export const replyHtml = (text: string) => esc(text).replace(/(^|[\s:])(0x[0-9a-fA-F]{40})(?=$|[\s.,])/g, "$1<code>$2</code>");
+
 export interface QuickReply {
   name: string;
   /** Telegram HTML. */
@@ -54,7 +57,7 @@ export async function quickReplies(d: Pick<ReplyDeps, "db" | "site">, chatId: st
     if (r.name && !reserved.has(r.name) && !out.has(r.name)) out.set(r.name, r);
   };
   const saved = await d.db.prepare("SELECT keyword, reply FROM filters WHERE chat_id = ? ORDER BY keyword").bind(chatId).all<{keyword: string; reply: string}>();
-  for (const f of saved.results ?? []) add({name: f.keyword, html: esc(f.reply), about: f.reply.replace(/\s+/g, " ").slice(0, 60), saved: true});
+  for (const f of saved.results ?? []) add({name: f.keyword, html: replyHtml(f.reply), about: f.reply.replace(/\s+/g, " ").slice(0, 60), saved: true});
   const ws = await chatWatches(d.db, chatId);
   for (const w of ws) for (const l of readLinks(w)) add({name: slug(l.text), html: `<b>${esc(l.text)}</b>\n${esc(l.url)}`, about: l.text, saved: false});
   const tokens = ws.filter((w) => w.token !== "*");
