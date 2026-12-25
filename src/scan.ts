@@ -9,6 +9,7 @@ import {memekoHolders, syncHolders} from "./holders";
 import {curveNumbers, dexName, ensurePool, ensureToken, geckoHolders, getToken, markMemeko, memekoCurve, POOL_REFRESH_MS, quoteUsd, refreshPools, type PoolRow} from "./market";
 import {webhookToken, type Telegram} from "./telegram";
 import {GROUP_COMMANDS, RESERVED} from "./bot";
+import {guardCron} from "./guard";
 import {pollRaids, RAID_POLL_MS} from "./raid";
 import {syncAllMenus} from "./replies";
 
@@ -305,7 +306,7 @@ export async function ensureWebhook(env: Env, db: D1Database, tg: Telegram, base
   const r = await tg.call("setWebhook", {
     url,
     secret_token: await webhookToken(env.TELEGRAM_WEBHOOK_SECRET),
-    allowed_updates: ["message", "channel_post", "callback_query", "my_chat_member"],
+    allowed_updates: ["message", "edited_message", "channel_post", "callback_query", "my_chat_member"],
     drop_pending_updates: false,
   });
   if (!r.ok) {
@@ -345,6 +346,8 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     const sentPerChat = new Map<string, number>();
     let lastRaidPoll = 0;
     let raidJob: Promise<unknown> | null = null;
+    // Protection timers (late join checks, timed deletes, repeating posts) also run beside the buy scan.
+    const guardJob = guardCron({db: d.db, tg: d.tg}).catch((e) => console.log("guard", String((e as Error)?.message ?? e)));
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();
       try {
@@ -364,6 +367,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     }
     if (raidJob) await raidJob;
+    await guardJob;
   } finally {
     await releaseLock(d.db, "scan");
   }

@@ -58,8 +58,16 @@ Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins
 
 To see X links that aren't commands, the bot must be **admin** in the group (or turn privacy mode off in @BotFather).
 
+**Group protection** (off until an admin turns it on; the bot must be admin with Delete messages and Ban users):
+- `/protect` turns on the recommended set: join check (new members tap an emoji), no bots added by members, anti-scam, anti-link
+  (also in edited messages), flood limit, no join/left notices. `/protection` shows it; the private menu has a button for each.
+- `/portal @channel` makes a public channel the way into a **private** group: tap to verify, tap an emoji in private, get a link that
+  works once for 10 minutes. It never asks for a phone number, login code, QR scan or wallet.
+- Moderation by reply: `/warn`, `/mute 1h`, `/kick`, `/ban`, `/purge`; `/warnlimit`, `/warnaction`; `/setlog` for an admin log.
+- `/setwelcome`, `/welcomebuttons`, `/setrules`, `/rules`, `/schedule 6h text`.
+
 **Quick replies** (anyone can ask; the command or just the word): `/ca`, `/buy` and `/chart` come from the token, and every alert
-button answers too (a button called Website = `/website`). Admins add more with `/filter website https://…` (or `/filter rules` as a
+button answers too (a button called Website = `/website`). Admins add more with `/filter website https://…` (or `/filter faq` as a
 reply to a message), list them with `/filters` and remove them with `/stopfilter website`. They show at the top of that group's `/` menu.
 
 **Game leaderboard** (anyone can ask): `/leaderboard` shows the Roadster game's top drivers with buttons for free mode and tournaments,

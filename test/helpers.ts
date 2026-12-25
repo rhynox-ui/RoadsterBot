@@ -13,6 +13,7 @@ export function memoryD1(): D1Database {
   db.exec(readFileSync(new URL("../migrations/0002_more_filters.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../migrations/0003_filters.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("../migrations/0004_raids.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("../migrations/0005_group_tools.sql", import.meta.url), "utf8"));
   const stmt = (sql: string, args: unknown[] = []): any => ({
     bind: (...a: unknown[]) => stmt(sql, a),
     async first<T>() {

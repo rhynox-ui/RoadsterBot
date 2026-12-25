@@ -48,7 +48,7 @@ test("the alert buttons and the token answer by themselves, as a command or as t
   assert.match((await say(USER, "/buy"))[0], new RegExp(`memeko\\.fun/token/${CA}/`));
   assert.match((await say(USER, "/chart"))[0], /memeko\.fun/);
   // Normal talk and unknown commands stay quiet.
-  for (const t of ["my website is down", "hello", "/ban", "/website@OtherBot", "x.com"]) assert.deepEqual(await say(USER, t), [], t);
+  for (const t of ["my website is down", "hello", "/unknown", "/website@OtherBot", "x.com"]) assert.deepEqual(await say(USER, t), [], t);
 });
 
 test("admins add, change and remove replies; members can't", async () => {
@@ -58,10 +58,10 @@ test("admins add, change and remove replies; members can't", async () => {
   await say(ADMIN, "/filter telegram https://t.me/one");
   await say(ADMIN, "/filter telegram https://t.me/two <b>&");
   assert.deepEqual(await say(USER, "telegram"), ["https://t.me/two &lt;b&gt;&amp;"]);
-  await say(ADMIN, "/filter rules", {reply_to_message: {message_id: 3, text: "Be kind.\nNo spam."}});
-  assert.deepEqual(await say(USER, "/rules"), ["Be kind.\nNo spam."]);
+  await say(ADMIN, "/filter faq", {reply_to_message: {message_id: 3, text: "Be kind.\nNo spam."}});
+  assert.deepEqual(await say(USER, "/faq"), ["Be kind.\nNo spam."]);
   const list = (await say(USER, "/filters"))[0];
-  for (const x of ["/telegram", "/rules: Be kind. No spam.", "/ca"]) assert.ok(list.includes(x), x);
+  for (const x of ["/telegram", "/faq: Be kind. No spam.", "/ca"]) assert.ok(list.includes(x), x);
   assert.match((await say(ADMIN, "/filter add hi"))[0], /already one of my commands/);
   assert.match((await say(ADMIN, "/filter website"))[0], /Send the name, then the reply/);
   assert.match((await say(ADMIN, "/stopfilter telegram"))[0], /Removed/);
@@ -110,6 +110,6 @@ test("two filters in one message, with capitals, are saved as two; addresses are
   assert.match(mixed, /already one of my commands/);
   assert.deepEqual(await say(USER, "/page"), [`https://www.memeko.fun/token/${CA}/`]);
   // Normal text over several lines is still one reply.
-  await say(ADMIN, "/filter rules Be kind\nUse /filters to see more");
-  assert.deepEqual(await say(USER, "/rules"), ["Be kind\nUse /filters to see more"]);
+  await say(ADMIN, "/filter faq Be kind\nUse /filters to see more");
+  assert.deepEqual(await say(USER, "/faq"), ["Be kind\nUse /filters to see more"]);
 });

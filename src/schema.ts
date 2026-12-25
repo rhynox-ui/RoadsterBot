@@ -115,6 +115,53 @@ CREATE TABLE IF NOT EXISTS raids (
 CREATE INDEX IF NOT EXISTS raids_active ON raids(status, chat_id);
 `;
 
+/** Group protection tables (migrations/0005). */
+export const GROUP_TABLES = `
+CREATE TABLE IF NOT EXISTS groups (
+  chat_id TEXT PRIMARY KEY,
+  settings TEXT NOT NULL DEFAULT '{}',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS warns (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  reasons TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS schedules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  every_min INTEGER NOT NULL,
+  next_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules(next_at);
+CREATE TABLE IF NOT EXISTS captchas (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  answer INTEGER NOT NULL,
+  message_id INTEGER,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS flood (
+  chat_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS cleanup (
+  chat_id TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS cleanup_at ON cleanup(at);
+`;
+
 let ready: Promise<void> | null = null;
 
 /** Creates any missing tables, once per Worker instance. */
@@ -123,7 +170,7 @@ export function ensureSchema(db: D1Database): Promise<void> {
     .batch(schemaStatements().map((s) => db.prepare(s)))
     .then(() => addColumns(db))
     .then(() => db.prepare(FILTERS_TABLE.trim().replace(/;$/, "")).run())
-    .then(() => db.batch(RAIDS_TABLE.split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s))))
+    .then(() => db.batch(`${RAIDS_TABLE}${GROUP_TABLES}`.split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s))))
     .then(() => undefined)
     .catch((e) => {
       ready = null;

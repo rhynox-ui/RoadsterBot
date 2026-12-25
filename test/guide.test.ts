@@ -51,17 +51,18 @@ test("/help shows the topic menu in groups and private; buttons open pages in pl
   assert.equal(edit.body.chat_id, String(GROUP));
   assert.match(edit.body.text, /How alerts look/);
   await handleUpdate(d, {message: {message_id: 2, chat: {id: USER, type: "private"}, from: {id: USER}, text: "/help"}});
-  assert.ok(calls.filter((c) => c.method === "sendMessage").at(-1)!.body.reply_markup.inline_keyboard.length === 4);
+  assert.ok(calls.filter((c) => c.method === "sendMessage").at(-1)!.body.reply_markup.inline_keyboard.length === Math.ceil(GUIDE.length / 2) + 1);
 });
 
-test("a simple bot: a short menu, no moderation tools, and removed commands get no reply", async () => {
-  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
-  assert.doesNotMatch([helpText(), ...GUIDE.flatMap((p) => p.lines), guideMenu().text].join("\n"), /protect|antilink|\/ban|\/warn|captcha/i);
+test("the menu has everyday commands only, every page fits a message, and normal talk gets no reply", async () => {
+  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "protect", "protection", "portal", "rules", "warn", "mute", "ban", "pause", "resume", "test", "settings", "help"]);
+  for (const p of GUIDE) assert.ok(p.lines.join("\n").length < 3800, p.key);
+  assert.ok(helpText().length < 4096);
   const {d, calls} = setup();
-  for (const text of ["https://x.com/Roadcoredao", "/protect", "/ban", "/warn", "hello"]) {
+  for (const text of ["https://x.com/Roadcoredao", "/captcha", "/save x y", "hello", "https://any.site"]) {
     await handleUpdate(d, {message: {message_id: 1, chat: {id: GROUP, type: "supergroup", title: "G"}, from: {id: USER}, text}});
   }
-  assert.equal(calls.filter((c) => c.method !== "getMe").length, 0);
+  assert.equal(calls.filter((c) => c.method !== "getMe").length, 0, "protection is off until an admin turns it on");
 });
 
 test("added to a group: one hello that says how to start, no admin rights asked", async () => {

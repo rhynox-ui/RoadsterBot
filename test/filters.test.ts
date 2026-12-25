@@ -209,7 +209,7 @@ test("webhook: connects itself, and sends the command list again when it changes
   assert.equal(hook.body.secret_token, await webhookToken("secret"));
   assert.match(hook.body.secret_token, /^[0-9a-f]{64}$/, "only characters Telegram allows");
   const cmds = calls.find((c) => c.method === "setMyCommands")!.body.commands.map((c: any) => c.command);
-  assert.deepEqual(cmds, ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "pause", "resume", "test", "settings", "help"]);
+  assert.deepEqual(cmds, ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "protect", "protection", "portal", "rules", "warn", "mute", "ban", "pause", "resume", "test", "settings", "help"]);
   const n = calls.length;
   await ensureWebhook(d.env, db, d.tg, "https://roadsterbot.example.workers.dev");
   assert.equal(calls.length, n, "no calls when nothing changed");

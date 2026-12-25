@@ -308,7 +308,7 @@ test("added to a group: one hello that says admin is needed for raid offers", as
   const {d, calls} = setup();
   const upd = (oldS: string, newS: string) => ({my_chat_member: {chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, old_chat_member: {status: oldS}, new_chat_member: {status: newS}}});
   await handleUpdate(d, upd("left", "member"));
-  assert.match(said(calls).at(-1)!.body.text, /Make me admin and I also offer a raid/);
+  assert.match(said(calls).at(-1)!.body.text, /Make me admin[\s\S]*\/protect[\s\S]*raid/);
   await handleUpdate(d, upd("member", "administrator"));
   assert.equal(said(calls).length, 1);
 });

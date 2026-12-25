@@ -6,6 +6,8 @@ import type {Env} from "./env";
 import {buttons, caption, esc, money, short, type Alert, type Watch} from "./format";
 import {coreUsd, dexName, ensureToken, getToken, markMemeko, memekoCurve, refreshPools, searchMemeko} from "./market";
 import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from "./settings";
+import {checkMessage, getSettings, GUARD_COMMANDS, GUARD_NAMES, guardCommand, guardKeyboard, guardMenuText, guardToggle, isGuardCommand, onJoin, onVerifyTap, senderIsAdmin} from "./guard";
+import {onPortalTap, parseVerifyStart, setPortal, startVerify} from "./portal";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
 import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
@@ -87,6 +89,11 @@ const setSession = (d: Deps, userId: number, s: Session) => setMeta(d.db, `sess:
 async function chatTitle(d: Deps, chatId: string): Promise<string> {
   const row = await d.db.prepare("SELECT title FROM chats WHERE chat_id = ?").bind(chatId).first<{title: string}>();
   return row?.title || chatId;
+}
+
+async function chatType(d: Deps, chatId: string): Promise<string> {
+  const row = await d.db.prepare("SELECT type FROM chats WHERE chat_id = ?").bind(chatId).first<{type: string}>();
+  return row?.type ?? "";
 }
 
 async function saveChat(d: Deps, chat: {id: number | string; title?: string; type?: string}) {
@@ -235,6 +242,7 @@ async function listView(d: Deps, chatId: string) {
   const title = await chatTitle(d, chatId);
   const rows = ws.map((w) => [{text: `${w.paused ? "⏸" : "🟢"} ${w.token === "*" ? "All memeko tokens" : `$${w.symbol}`}`, callback_data: `w:${w.id}:open`}]);
   rows.push([{text: "➕ Add Token", callback_data: `c:add:${chatId}`}]);
+  if ((await chatType(d, chatId)) !== "channel") rows.push([{text: "🛡 Group protection", callback_data: `gs:${chatId}`}]);
   const text = ws.length ? `📋 <b>Tokens in ${esc(title)}</b>\nTap one to change its settings.` : `No tokens in ${esc(title)} yet.`;
   return {text, markup: {inline_keyboard: rows}};
 }
@@ -281,6 +289,7 @@ export const GROUP_COMMANDS = [
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "filter", description: "Add a reply, like /website"},
   {command: "filters", description: "All replies here"},
+  ...GUARD_COMMANDS,
   {command: "pause", description: "Pause alerts"},
   {command: "resume", description: "Resume alerts"},
   {command: "test", description: "Send a test alert"},
@@ -289,7 +298,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "autoraid", "raidset", ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -368,6 +377,22 @@ export function helpText(): string {
     "Post any X link and I offer a raid (/autoraid on or off)",
     "/raidset 50 30 20 10 30m: default targets here",
     "",
+    "<b>Protection</b>",
+    "/protect: turn on the recommended set · /protection: what's on",
+    "/verify on: new members tap an emoji or get removed",
+    "/portal @channel: verify channel for a private group",
+    "/antilink · /antiscam · /antiforward on or off",
+    "/allowlink site.com · /block word · /flood 6 · /cleanservice on",
+    "",
+    "<b>Moderation</b> (reply to a message)",
+    "/warn · /mute 1h · /kick · /ban · /purge · /unmute · /unban",
+    "/warns · /resetwarns · /warnlimit 3 · /warnaction mute, kick or ban",
+    "",
+    "<b>Welcome, rules, posts</b>",
+    "/setwelcome Hi {mention}! · /welcomebuttons Website - https://…",
+    "/setrules … · /rules · /schedule 6h text · /schedules",
+    "/setlog -100…: admin log channel · /id",
+    "",
     "<b>Roadster game</b> (anyone can ask)",
     "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
     "",
@@ -397,6 +422,12 @@ const pickKeyboard = {
 export async function handleUpdate(d: Deps, u: any): Promise<void> {
   if (u.callback_query) return onCallback(d, u.callback_query);
   if (u.my_chat_member) return onMembership(d, u.my_chat_member);
+  // Edited messages are only checked for spam, so nobody can slip a link in later.
+  const em: Msg = u.edited_message;
+  if (em?.chat) {
+    if (em.chat.type === "group" || em.chat.type === "supergroup") await guardGroup(d, em, null, true);
+    return;
+  }
   const m: Msg = u.message ?? u.channel_post;
   if (!m?.chat) return;
   if (m.chat.type === "private") return onPrivate(d, m);
@@ -415,7 +446,7 @@ async function onMembership(d: Deps, cm: any) {
   const group = cm.chat?.type === "group" || cm.chat?.type === "supergroup";
   const before = cm.old_chat_member?.status;
   if (group && (status === "member" || status === "administrator") && before !== "member" && before !== "administrator") {
-    await d.tg.send(chatId, "👋 Thanks for adding me! An admin can send /add to choose the token for buy alerts.\nMake me admin and I also offer a raid when someone posts an X link.\nSend /help for the guide.");
+    await d.tg.send(chatId, "👋 Thanks for adding me! An admin can send /add to choose the token for buy alerts.\nMake me admin (Delete messages, Ban users) and I can also protect the group: send /protect. I'll offer a raid when someone posts an X link too.\nSend /help for the guide.");
   }
 }
 
@@ -481,12 +512,67 @@ async function offerRaid(d: Deps, m: Msg, chatId: string, text: string) {
   await d.tg.send(chatId, offerText(counts, await chatRaidDefaults(d.db, chatId)), {reply_to_message_id: m.message_id, reply_markup: offerButtons(post.tweetId)});
 }
 
+/** The admin rights protection needs that the bot doesn't have. Empty when all is fine. */
+async function missingRights(d: Deps, chatId: string): Promise<string> {
+  const me = Number(d.env.TELEGRAM_BOT_TOKEN.split(":")[0]);
+  const r = await d.tg.call<{status: string; can_delete_messages?: boolean; can_restrict_members?: boolean}>("getChatMember", {chat_id: chatId, user_id: me});
+  if (!r.ok) return "";
+  const a = r.result?.status === "administrator" ? r.result : undefined;
+  return [a?.can_delete_messages ? "" : "Delete messages", a?.can_restrict_members ? "" : "Ban users"].filter(Boolean).join(", ");
+}
+
+/**
+ * Group tools for one message. Returns true when the message is done with
+ * (removed as spam, a join, or a protection command).
+ */
+async function guardGroup(d: Deps, m: Msg, c: {cmd: string; args: string[]; rest: string} | null, edited = false): Promise<boolean> {
+  const chatId = String(m.chat.id);
+  const g = {db: d.db, tg: d.tg, now: d.now};
+  const s = await getSettings(d.db, chatId, d.now);
+  if (m.new_chat_members?.length) {
+    await onJoin(g, m, s);
+    return true;
+  }
+  if (m.left_chat_member) {
+    if (s.cleanService) await d.tg.call("deleteMessage", {chat_id: chatId, message_id: m.message_id});
+    return true;
+  }
+  const checks = s.antilink || s.antiforward || s.antiscam || s.blocklist.length > 0 || s.flood > 0;
+  let admin: boolean | null = null;
+  const adminNow = async () => (admin ??= await senderIsAdmin(g, m));
+  if (checks && !(await adminNow()) && (await checkMessage(g, m, s, edited))) return true;
+  if (edited) return true;
+  if (c && isGuardCommand(c.cmd)) {
+    await saveChat(d, m.chat);
+    // Asked from Telegram each time: a command needs a sure yes.
+    const ok = m.sender_chat?.id === m.chat.id || m.from?.id === ANON_ADMIN || (await isAdmin(d, chatId, m.from?.id));
+    const done = await guardCommand(g, m, c.cmd, c.args, c.rest, ok);
+    if (ok && (c.cmd === "protect" || (c.cmd === "verify" && /^on$/i.test(c.args[0] ?? "")))) {
+      const missing = await missingRights(d, chatId);
+      if (missing) await d.tg.send(chatId, `⚠️ This won't work yet. Make me admin and turn on: <b>${missing}</b>.`);
+    }
+    return done;
+  }
+  return false;
+}
+
 async function onGroup(d: Deps, m: Msg) {
   const text: string = m.text ?? m.caption ?? "";
   const bot = await botUsername(d);
   const c = parseCommand(text, bot);
   const chatId = String(m.chat.id);
   const replies = {db: d.db, tg: d.tg, site: d.env.MEMEKO_SITE, now: d.now};
+  // Protection first (join check, anti-spam, moderation). An error here never stops the rest.
+  if (m.chat.type !== "channel") {
+    try {
+      if (await guardGroup(d, m, c)) return;
+    } catch (e) {
+      console.log("guard error", String((e as Error)?.message ?? e));
+    }
+  } else if (c && isGuardCommand(c.cmd)) {
+    if (c.cmd === "id") await d.tg.send(chatId, `Chat id: <code>${chatId}</code>`);
+    return;
+  }
   const board = !c && m.chat.type !== "channel" && /^leaderboard$/i.test(text.trim());
   if (board || c?.cmd === "leaderboard") {
     const now = d.now ?? Date.now();
@@ -573,6 +659,11 @@ async function onGroup(d: Deps, m: Msg) {
     if (!(await endRaid(d.db, d.tg, chatId, d.now ?? Date.now()))) await say("No raid is running here.");
     return;
   }
+  if (c.cmd === "portal") {
+    if (m.chat.type === "channel") return void (await say("Send this in your private group instead: <code>/portal @thischannel</code>"));
+    await say(await setPortal({db: d.db, tg: d.tg, now: d.now}, m.chat, m.from?.id === ANON_ADMIN ? undefined : m.from?.id, c.args[0], bot, (channel) => isAdmin(d, channel, m.from?.id)));
+    return;
+  }
   if (c.cmd === "filter") {
     // Several can be sent in one message, each line starting with /filter.
     const parts = c.rest.split(/\n\s*\/filter(?:@\w+)?(?=\s|$)/i);
@@ -581,10 +672,10 @@ async function onGroup(d: Deps, m: Msg) {
     const problems = new Set<string>();
     for (const part of parts) {
       const f = parseFilter(part);
-      // "/filter rules" as a reply to a message saves that message's text.
+      // "/filter faq" as a reply to a message saves that message's text.
       const reply = f?.text || (parts.length === 1 ? String(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "").trim() : "");
       if (!f || !reply) problems.add("Send the name, then the reply:\n<code>/filter website https://yoursite.com</code>\nThen anyone can send /website. Names use letters, numbers and _.");
-      else if (RESERVED.has(f.name)) problems.add(`/${f.name} is already one of my commands. Pick another name.`);
+      else if (RESERVED.has(f.name)) problems.add(f.name === "rules" ? "Rules have their own command: <code>/setrules Be kind. No spam.</code>" : `/${f.name} is already one of my commands. Pick another name.`);
       else if (reply.length > MAX_REPLY) problems.add(`/${f.name} is too long. Keep the reply under ${MAX_REPLY} characters.`);
       else if (have.size >= MAX_FILTERS && !have.has(f.name)) problems.add(`This group already has ${MAX_FILTERS} replies. Remove one first with /stopfilter.`);
       else {
@@ -713,6 +804,8 @@ async function onPrivate(d: Deps, m: Msg) {
   const text: string = (m.text ?? "").trim();
   const c = parseCommand(text);
   if (c?.cmd === "start" || c?.cmd === "add" || c?.cmd === "settings") {
+    const verify = c.cmd === "start" ? parseVerifyStart(c.args[0]) : null;
+    if (verify) return startVerify({db: d.db, tg: d.tg, now: d.now}, userId, verify);
     const p = parseStart(c.args[0]);
     if (p) return openChat(d, userId, p.chat, p.kind);
     await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d))});
@@ -801,6 +894,29 @@ async function onCallback(d: Deps, q: any) {
     if (!r.ok && !/not modified/i.test(String((r as {description?: string}).description ?? ""))) await d.tg.send(where, page.text, {reply_markup: page.markup});
     return;
   }
+  const vm = /^v:(\d{1,15}):([0-5])$/.exec(data);
+  if (vm) return onVerifyTap({db: d.db, tg: d.tg, now: d.now}, q, Number(vm[1]), Number(vm[2]));
+  const gr = /^gr:(-?\d{1,20})$/.exec(data);
+  if (gr) {
+    const rules = (await getSettings(d.db, gr[1], d.now)).rules;
+    if (!rules) return void (await answer("No rules set."));
+    const plainRules = rules.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+    if (plainRules.length <= 190) return void (await d.tg.call("answerCallbackQuery", {callback_query_id: q.id, text: plainRules, show_alert: true}));
+    const sent = await d.tg.send(me, `📜 <b>Rules</b>\n\n${rules}`);
+    return void (await answer(sent.ok ? "Sent you the rules in private." : "Open a private chat with me first, then tap again."));
+  }
+  const gm = /^g([st]):(-?\d{1,20})(?::([a-zA-Z]+))?$/.exec(data);
+  if (gm) {
+    const chatId = gm[2];
+    if (!(await isAdmin(d, chatId, userId))) return void (await answer("Only admins of that chat can do this."));
+    const s = gm[1] === "t" && gm[3] ? await guardToggle(d.db, chatId, gm[3], d.now) : await getSettings(d.db, chatId, d.now);
+    await answer(gm[1] === "t" ? "Saved" : undefined);
+    if (!s) return;
+    await d.tg.call("editMessageText", {chat_id: me, message_id: msgId, text: guardMenuText(await chatTitle(d, chatId), s), parse_mode: "HTML", reply_markup: guardKeyboard(chatId, s)});
+    return;
+  }
+  const pm = /^pv:(-\d{1,20}):([0-5])$/.exec(data);
+  if (pm) return onPortalTap({db: d.db, tg: d.tg, now: d.now}, q, pm[1], Number(pm[2]));
   const rm = /^r:([sldx]):(\d{5,25})$/.exec(data);
   if (rm) {
     const chatId = String(q.message?.chat?.id ?? "");
