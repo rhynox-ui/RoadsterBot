@@ -339,7 +339,6 @@ export function welcomeText(): string {
 
 export function welcomeButtons(bot: string, trading = false) {
   const rows: {text: string; url?: string; callback_data?: string}[][] = [];
-  if (trading) rows.push([{text: "💰 Trade Core tokens", callback_data: "t:menu"}]);
   if (bot) {
     rows.push([
       {text: "➕ Add to Group", url: `https://t.me/${bot}?startgroup=true`},
@@ -347,6 +346,7 @@ export function welcomeButtons(bot: string, trading = false) {
     ]);
   }
   rows.push([{text: "📖 How to use (guide)", callback_data: "h:menu"}]);
+  if (trading) rows.push([{text: "🏠 Trading menu", callback_data: "t:menu"}]);
   return {inline_keyboard: rows};
 }
 
@@ -849,6 +849,12 @@ async function addFromPrivate(d: Deps, userId: number, chat: string, text: strin
   await d.tg.send(chat, `✅ Buy alerts for ${nameOf(r.watch)} are on.`);
 }
 
+/** Everything for groups: add the bot, the guide, and the chat picker. */
+async function groupHome(d: Deps, me: string) {
+  await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d), tradeOn(d.env))});
+  await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
+}
+
 async function onPrivate(d: Deps, m: Msg) {
   const userId: number = m.from?.id;
   if (!userId) return;
@@ -866,9 +872,7 @@ async function onPrivate(d: Deps, m: Msg) {
     if (verify) return startVerify({db: d.db, tg: d.tg, now: d.now}, userId, verify);
     const p = parseStart(c.args[0]);
     if (p) return openChat(d, userId, p.chat, p.kind);
-    await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d), tradeOn(d.env))});
-    await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
-    return;
+    return groupHome(d, me);
   }
   if (c?.cmd === "leaderboard") {
     const v = await leaderboardView(d.db, c.args[0], d.now ?? Date.now());
@@ -927,7 +931,7 @@ async function onCallback(d: Deps, q: any) {
   const msgId: number | undefined = q.message?.message_id;
   const answer = (text?: string) => d.tg.call("answerCallbackQuery", {callback_query_id: q.id, ...(text ? {text} : {})});
 
-  if (data.startsWith("t:")) return onTradeTap(d, q, () => d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard}));
+  if (data.startsWith("t:")) return onTradeTap(d, q, () => groupHome(d, me));
   const ta = /^ta:(0x[0-9a-f]{40})$/.exec(data);
   if (ta) {
     const s = await getSession(d, userId);

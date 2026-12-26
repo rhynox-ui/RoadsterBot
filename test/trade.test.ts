@@ -333,8 +333,9 @@ test("without WALLET_SECRET the bot is as before: no trade button, no wallet, ad
   try {
     assert.equal(tradeOn(x.d.env), false);
     await x.say("/start");
-    assert.ok(!JSON.stringify(x.calls).includes("Trade Core tokens"));
+    assert.ok(!JSON.stringify(x.calls).includes("t:menu"));
     await x.say("/trade");
+    assert.match(x.texts().at(-1)!, /isn't switched on yet/);
     await x.tap("t:menu");
     await tradeCron(x.d);
     assert.equal(await x.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'trade_users'").first<{n: number}>().then((r) => r!.n), 0);
@@ -378,7 +379,17 @@ test("/start opens trading first; setup links behind /start still work; the menu
     await chatRow(x.db);
     await x.say("/start");
     assert.match(x.texts().at(-1)!, /Roadster Trade/);
-    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Buy alerts for my group/);
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Buy.*Positions.*Wallet.*Settings.*Withdraw.*Export key.*Group bot.*Help/);
+    // Every button of the menu leads somewhere, and the group side has a way back.
+    for (const [b, want] of [["t:buy", /token address/], ["t:pos", /Your positions/], ["t:wal", /Your trading wallet/], ["t:set", /Slippage: <b>5%/], ["t:sl:1000", /Slippage: <b>10%/], ["t:wd", /Withdraw CORE/], ["t:key", /Show your private key/], ["t:help", /How to trade/], ["t:menu", /Roadster Trade/]] as const) {
+      await x.tap(b);
+      assert.match(x.texts().filter(Boolean).at(-1)!, want, b);
+    }
+    await x.tap("t:alerts");
+    assert.match(JSON.stringify(x.calls.at(-2)!.body), /Roadster Buy Bot.*Trading menu/);
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Select a group/);
+    await x.say("/help");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /How to trade.*h:menu/);
     await x.say(`/start g${GROUP}`, ADMIN);
     assert.doesNotMatch(x.texts().at(-1)!, /Roadster Trade/);
     await tradeCron(x.d);
@@ -421,6 +432,8 @@ test("trading broken in every way: buy alerts, raids and the rest of the minute 
     assert.equal(lock!.value, "0", "and let the next minute start");
     await x.say("/trade");
     assert.ok(x.texts().some((t) => t.startsWith("❌")), "trading says so");
+    await x.say("/start");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Select a group/, "/start still opens the group side");
     await x.say("/help");
     assert.ok(x.texts().at(-1)!.length > 50);
   } finally {

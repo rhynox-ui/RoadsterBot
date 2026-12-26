@@ -136,22 +136,47 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean): Mark
 export const menuText = (address: string, bal: bigint, usd: number | null) =>
   [
     "🏎️ <b>Roadster Trade</b>",
-    "Buy and sell any Core token from Telegram: memeko, ArcherSwap, IceCreamSwap, ShadowSwap, OpenEx, LFGSwap and SushiSwap, always at the best price of them all.",
+    "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
     "",
-    "👛 Your wallet (tap to copy):",
+    "• Paste a <b>token address</b> to pull up a buy card",
+    `• You trade with <b>CORE</b>.${bal > 0n ? "" : " Fund your wallet to start"}`,
+    "",
+    `👛 Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     `<code>${address}</code>`,
-    `Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     "",
-    bal > 0n ? "Paste a <b>token address</b> to trade it. 👇" : "1️⃣ Send <b>CORE</b> (Core network) to your wallet\n2️⃣ Paste a <b>token address</b> to trade it",
+    "Tap a button below. 👇",
   ].join("\n");
 
 export const MENU: Markup = {
   inline_keyboard: [
     [{text: "💰 Buy", callback_data: "t:buy"}, {text: "📊 Positions", callback_data: "t:pos"}],
-    [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "📤 Withdraw", callback_data: "t:wd"}],
-    [{text: "🔔 Buy alerts for my group", callback_data: "t:alerts"}],
+    [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "⚙️ Settings", callback_data: "t:set"}],
+    [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
+    [{text: "🔔 Group bot: buy alerts & raids", callback_data: "t:alerts"}],
+    [{text: "🌐 Roadster", url: "https://roadsterx.site/"}, {text: "❓ Help", callback_data: "t:help"}],
   ],
 };
+
+export const settingsText = (slip: number, fee: number) =>
+  ["⚙️ <b>Settings</b>", "", `Slippage: <b>${pct(slip)}</b>`, "How much the price may move while your trade goes through. Higher = fewer failed trades, but maybe a worse price.", ...(fee ? ["", `Bot fee: ${pct(fee)} of each buy and sell`] : [])].join("\n");
+export const settingsButtons = (slip: number): Markup => ({
+  inline_keyboard: [SLIPS.map((v) => ({text: `${v === slip ? "✓ " : ""}${pct(v)}`, callback_data: `t:sl:${v}`})), [MENU_BTN]],
+});
+
+export const HELP = [
+  "❓ <b>How to trade</b>",
+  "",
+  "1️⃣ Tap 👛 Wallet and send <b>CORE</b> (Core network) to your address",
+  "2️⃣ Paste a <b>token address</b> here",
+  "3️⃣ Pick an amount, then tap 🟢 <b>BUY</b>",
+  "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
+  "",
+  "📤 Withdraw sends your CORE to any wallet.",
+  "🔑 Export key shows your wallet's key. Save it, and never share it.",
+  "",
+  "Using me in a group? Open the group guide for alerts, raids and protection.",
+].join("\n");
+export const HELP_BUTTONS: Markup = {inline_keyboard: [[{text: "📖 Group guide", callback_data: "h:menu"}, MENU_BTN]]};
 
 export const walletText = (address: string, bal: bigint, usd: number | null) =>
   [

@@ -23,7 +23,7 @@ export const PRIVATE_COMMANDS = [
   {command: "positions", description: "Your tokens and profit"},
   {command: "wallet", description: "Your trading wallet"},
   {command: "withdraw", description: "Send CORE out"},
-  {command: "add", description: "Buy alerts for your group"},
+  {command: "add", description: "Group bot: buy alerts and raids"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "help", description: "How it works"},
 ];
@@ -165,14 +165,39 @@ async function go(d: Deps, u: TradeUser, q: any, s: ui.State) {
 
 /** A private message. True when it was for trading; false leaves it to the rest of the bot. */
 export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: string[]} | null, setup: "waiting" | "open" | null): Promise<boolean> {
-  if (!tradeOn(d.env)) return false;
   const id: number = m.from.id;
   const me = String(id);
+  if (!tradeOn(d.env)) {
+    if (!c || !COMMANDS.has(c.cmd)) return false;
+    await d.tg.send(me, "Trading isn't switched on yet. Please check back soon.\n\nFor buy alerts and raids in your group, send /add.");
+    return true;
+  }
   const text: string = (m.text ?? "").trim();
   const deep = c?.cmd === "start" ? /^b_(0x[0-9a-fA-F]{40})$/.exec(c.args[0] ?? "")?.[1] : undefined;
   // A plain /start opens trading; links with something behind /start (group setup, verify) go where they always went.
   const home = c?.cmd === "start" && !c.args.length;
-  if (c && !COMMANDS.has(c.cmd) && !deep && !home) {
+  if (home) {
+    try {
+      await clearPending(d.db, id);
+      await ensureTradeTables(d.db);
+      const u = await userWallet(d.db, d.env, id, d.now);
+      // Takes away the "Select a group" keys left from group setup, so the menu stands alone.
+      const k = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: me, text: "🏎️", disable_notification: true, reply_markup: {remove_keyboard: true}});
+      if (k.result?.message_id) await d.tg.call("deleteMessage", {chat_id: me, message_id: k.result.message_id});
+      await menu(d, u);
+      return true;
+    } catch (e) {
+      // Trading has a problem: /start still opens the group side.
+      console.log("trade start", String((e as Error)?.message ?? e).slice(0, 200));
+      return false;
+    }
+  }
+  if (c?.cmd === "help") {
+    await clearPending(d.db, id);
+    await d.tg.send(me, ui.HELP, {reply_markup: ui.HELP_BUTTONS});
+    return true;
+  }
+  if (c && !COMMANDS.has(c.cmd) && !deep) {
     await clearPending(d.db, id); // another command: forget what trading was asking for
     return false;
   }
@@ -334,6 +359,13 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       return askConfirm(d, u, w.to, ((await maxSend(d, u)) * BigInt(wa[1])) / 100n);
     }
     await clearPending(d.db, id);
+    const sl = /^t:sl:(\d+)$/.exec(data);
+    if (sl && ui.SLIPS.includes(Number(sl[1]))) {
+      u.slippage = Number(sl[1]);
+      await d.db.prepare("UPDATE trade_users SET slippage = ? WHERE user_id = ?").bind(u.slippage, me).run();
+    }
+    if (sl || data === "t:set") return show(d, me, on, ui.settingsText(u.slippage, Number(feeBps(d.env))), ui.settingsButtons(u.slippage));
+    if (data === "t:help") return show(d, me, on, ui.HELP, ui.HELP_BUTTONS);
     if (data === "t:buy") {
       await setPending(d.db, id, {t: "ca"}, d.now);
       return void (await d.tg.send(me, "Send me the <b>token address</b> you want to trade."));
