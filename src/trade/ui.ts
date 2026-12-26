@@ -200,11 +200,10 @@ export function resultText(t: Trade): string {
   const sym = esc(t.symbol.slice(0, 16));
   const n = `${amount(n18(BigInt(t.tokens), t.decimals))} ${sym}`;
   const fee = BigInt(t.fee);
-  const feeLine = fee > 0n ? `\nBot fee: ${core(fee)}` : "";
   if (t.status === "failed") return `❌ <b>${t.side === "withdraw" ? "Not sent" : `${t.side === "buy" ? "Buy" : "Sell"} didn't go through`}</b>\n${t.hash ? "The network turned it down. Only the small network fee was used. The price may have moved: try again or raise the slippage." : "Nothing was traded. Please try again."}${link(t.hash)}`;
   if (t.side === "withdraw") return `✅ <b>Sent ${core(BigInt(t.core))}</b>\nTo: <code>${esc(t.route)}</code>${link(t.hash)}`;
-  if (t.side === "buy") return `✅ <b>Bought ${n}</b>\n💳 Spent: ${core(BigInt(t.core))} on ${esc(t.route)}${feeLine}${link(t.hash)}`;
-  return `✅ <b>Sold ${n}</b>\n💰 Received: ${core(BigInt(t.core) - fee)} on ${esc(t.route)}${feeLine}${link(t.hash)}`;
+  if (t.side === "buy") return `✅ <b>Bought ${n}</b>\n💳 Spent: ${core(BigInt(t.core))} on ${esc(t.route)}${link(t.hash)}`;
+  return `✅ <b>Sold ${n}</b>\n💰 Received: ${core(BigInt(t.core) - fee)} on ${esc(t.route)}${link(t.hash)}`;
 }
 
 export function pnlText(i: Pick<Info, "name" | "symbol" | "decimals">, p: Position | null, worth: bigint | null, held: bigint, usd: number | null): string {

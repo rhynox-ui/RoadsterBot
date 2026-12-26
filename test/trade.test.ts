@@ -174,6 +174,7 @@ test("paste an address → card with logo and buttons; buy and sell 100%: number
     let t = (await x.trades())[0];
     assert.deepEqual([t.status, t.core, t.tokens, t.fee, t.fee_state], ["done", String(100n * E18), String(99n * E18 * 990n), String(E18), "sent"]);
     assert.ok(x.texts().some((v) => /Bought 98,010 ROADSTER/.test(v)));
+    assert.ok(!x.texts().some((v) => /Bot fee/.test(v)), "the result has no fee line");
     const again = x.calls.filter((c) => c.method === "editMessageCaption").at(-1)!;
     assert.match(again.body.caption, /Amount: Not selected[\s\S]*PnL: -/, "amount is cleared after a trade");
 
