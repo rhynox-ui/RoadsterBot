@@ -15,7 +15,7 @@ export interface State {
   slip: number;
 }
 
-export const BUY_AMOUNTS = ["100", "500", "1000", "5000"];
+export const BUY_AMOUNTS = ["100", "500"];
 export const SELL_PARTS = ["25", "50", "75", "100"];
 export const SLIPS = [100, 500, 1000, 1500];
 export const MAX_SLIP = 5000;
@@ -122,8 +122,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean): Mark
         {text: buy ? "🟢 BUY ✓" : "🟢 BUY", callback_data: pack("c", {...s, side: "b", amt: buy ? s.amt : ""})},
         {text: buy ? `🔴 SELL${has ? "" : " 🔒"}` : "🔴 SELL ✓", callback_data: pack("c", {...s, side: "s", amt: buy ? "" : s.amt})},
       ],
-      opts.slice(0, 2),
-      opts.slice(2),
+      opts,
       [{text: own ? `✓ ${s.amt}${buy ? " CORE" : "%"} ✏️` : "✏️ Custom", callback_data: pack("x", s)}],
       [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
       [{text: `${buy ? "🟢 BUY" : "🔴 SELL"} — ${s.amt ? `${s.amt}${buy ? " CORE" : "%"} ` : ""}${sym}`, callback_data: pack("g", s)}],

@@ -162,6 +162,8 @@ test("paste an address → card with logo and buttons; buy and sell 100%: number
     assert.match(card.body.caption, /Fee: 1%/);
     assert.ok(card.body.photo instanceof Blob && card.body.photo.size > 500, "a picture even without a logo");
     const kb = card.body.reply_markup;
+    assert.deepEqual(JSON.parse(kb).inline_keyboard[1].map((b: any) => b.text), ["100 CORE", "500 CORE"]);
+    assert.match(JSON.parse(kb).inline_keyboard[2][0].text, /Custom/);
     assert.match(kb, /100 CORE.*Custom.*15%.*BUY — ROADSTER.*Chart.*Refresh.*PnL.*Menu/s);
 
     await x.tap(pack("g", st("b", "100")));
