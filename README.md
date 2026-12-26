@@ -43,13 +43,15 @@ Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins
 **Raids**
 
 - **Post any X link** in the group: the bot replies with the post's likes / reposts / replies and buttons
-  **⚔️ Start Raid**, **🔒 Raid + Lock**, **🔥 Double targets**, **✖️ Dismiss** (admins only). Once per post per 10 minutes.
+  **⚔️ Start Raid**, **🔒 Raid + Lock**, **🔥 Double targets**, **✖️ Dismiss** (admins only), with **20 min / 30 min / 1 hour** to pick first. When the raid starts, the offer and
+  the message with the link are deleted (the bot needs the "Delete messages" right). Once per post per 10 minutes.
   Turn this off with `/autoraid off`.
-- Or `/raid <link> 50 30 20 10 45m lock` (likes, reposts, replies, bookmarks, time, lock). Missing values use the chat's
+- Without a time, `/raid <link>` shows the same time buttons. With one it starts at once:
+  `/raid <link> 50 30 20 10 45m lock` (likes, reposts, replies, bookmarks, time, lock). Missing values use the chat's
   defaults, set with `/raidset 50 30 20 10 30m` (start: 20 likes, 10 reposts, 10 replies, 30 minutes).
 - The raid card has **Like / Repost / Reply / Open post** buttons and progress bars that update by themselves
   (about every 30 seconds). When every target is hit: **Raid complete** + thank-you; when time runs out: **time is up**.
-  `/endraid` stops it any time.
+  **🛑 Cancel raid** on the card (admins only), `/cancelraid` or `/endraid` stops it any time.
 - **Lock**: members can't write until the raid ends; the old chat permissions are put back after.
   Needs the bot to be admin with the "Ban users" right.
 - Counts come from free public X mirrors (fxtwitter, vxtwitter backup), no X API key.

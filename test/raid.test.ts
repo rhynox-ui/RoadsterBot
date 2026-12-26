@@ -122,7 +122,7 @@ test("raid card edits are spaced out (buy alerts keep Telegram's limit)", async 
   try {
     const {d, db, calls} = setup();
     d.now = 0;
-    await handleUpdate(d, group(`/raid ${LINK} 1000`));
+    await handleUpdate(d, group(`/raid ${LINK} 1000 30m`));
     let n = 0;
     for (let t = 15_000; t <= 120_000; t += 15_000) {
       x.state.counts = {...x.state.counts, likes: x.state.counts.likes + 1};
@@ -150,7 +150,7 @@ test("time runs out → ended and unlocked; /endraid stops it; mirror down keeps
     assert.equal(calls.filter((c) => c.method === "setChatPermissions").at(-1)!.body.permissions.can_send_messages, true);
 
     x.state.down = false;
-    await handleUpdate(d, group(`/raid ${LINK} 100`));
+    await handleUpdate(d, group(`/raid ${LINK} 100 30m`));
     await handleUpdate(d, group("/endraid"));
     assert.equal(await activeRaid(db, GROUP), null);
     await handleUpdate(d, group("/endraid"));
@@ -166,7 +166,7 @@ test("lock without rights: raid still runs, with a note", async () => {
     const db = memoryD1();
     const {tg, calls} = fakeTelegram({admins: [ADMIN], fail: (m) => (m === "setChatPermissions" ? {ok: false, error_code: 400, description: "not enough rights"} : null)});
     const d = {env: env(db), db, tg, client: fakeClient({curves: [ROADSTER], }).client} as Deps;
-    await handleUpdate(d, group(`/raid ${LINK} 10 lock`));
+    await handleUpdate(d, group(`/raid ${LINK} 10 30m lock`));
     assert.match(said(calls).at(-1)!.body.text, /couldn.t lock the chat/);
     assert.equal((await activeRaid(db, GROUP))!.lock, 0);
   } finally {
@@ -187,7 +187,7 @@ test("any X link → offer with the post's numbers; only admins can start; once 
     await handleUpdate(d, group(`again ${LINK}`, USER));
     assert.equal(said(calls).length, n, "no second offer for the same post within 10 min");
 
-    const cbq = (from: number, data: string) => ({callback_query: {id: "q", from: {id: from}, data, message: {message_id: 77, chat: {id: Number(GROUP)}, reply_to_message: {text: `check this ${LINK}`}}}});
+    const cbq = (from: number, data: string) => ({callback_query: {id: "q", from: {id: from}, data, message: {message_id: 77, chat: {id: Number(GROUP)}, reply_to_message: {message_id: 5, text: `check this ${LINK}`}}}});
     await handleUpdate(d, cbq(USER, `r:l:${TWEET}`));
     assert.equal(await activeRaid(db, GROUP), null);
     assert.match(calls.filter((c) => c.method === "answerCallbackQuery").at(-1)!.body.text, /Only admins/);
@@ -197,6 +197,7 @@ test("any X link → offer with the post's numbers; only admins can start; once 
     assert.equal(r.tweet_url, LINK);
     assert.equal(r.lock, 1);
     assert.ok(calls.some((c) => c.method === "deleteMessage" && c.body.message_id === 77), "offer removed");
+    assert.ok(calls.some((c) => c.method === "deleteMessage" && c.body.message_id === 5), "the message with the link goes too");
 
     // No offers while a raid runs.
     const n2 = said(calls).length;
@@ -240,7 +241,7 @@ test("a slow X mirror never delays buy alerts", async () => {
     const d = {env: env(db), db, tg, client} as Deps;
     await addWatch(d, GROUP, ROADSTER);
     d.now = Date.now();
-    await handleUpdate(d, group(`/raid ${LINK} 1000 lock`));
+    await handleUpdate(d, group(`/raid ${LINK} 1000 30m lock`));
     await setMeta(db, "cursor", "990");
     const start = Date.now();
     const orig = tg.sendAlert.bind(tg);
@@ -260,7 +261,7 @@ test("a slow X mirror never delays buy alerts", async () => {
 
 test("raid text when finished early or ended", () => {
   const r = {id: 1, chat_id: GROUP, tweet_id: TWEET, tweet_url: LINK, t_likes: 10, t_retweets: 0, t_replies: 0, t_bookmarks: 0, likes: 10, retweets: 0, replies: 0, bookmarks: 0, message_id: 1, lock: 0, saved_perms: null, started_at: 0, ends_at: 60_000, status: "ended", updated_at: 1} as Raid;
-  assert.match(raidText(r), /RAID ENDED/);
+  assert.match(raidText(r), /RAID CANCELLED/);
   assert.doesNotMatch(raidText(r), /Reposts/, "targets of 0 are hidden");
 });
 
@@ -282,7 +283,7 @@ test("raids by reply: /raid asks for the link, replying with it starts the raid 
     await handleUpdate(d, reply(`${LINK}?s=19`, USER));
     assert.match(said(calls).at(-1)!.body.text, /Only admins/);
     assert.equal(await activeRaid(db, GROUP), null);
-    await handleUpdate(d, reply(`${LINK}?a=x&s=19 40 20`));
+    await handleUpdate(d, reply(`${LINK}?a=x&s=19 40 20 30m`));
     const r = (await activeRaid(db, GROUP))!;
     assert.equal(r.tweet_id ?? (r as any).tweetId, TWEET);
     assert.match(said(calls).at(-1)!.body.text, /RAID IN PROGRESS[\s\S]*Likes<\/b> 5 \/ 40/);
@@ -296,7 +297,7 @@ test("/raid sent as a reply to a message with an X link uses that link", async (
   try {
     const {d, db, calls} = setup();
     d.now = 1_000_000;
-    await handleUpdate(d, {message: {message_id: 7, chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, from: {id: ADMIN}, text: "/raid 30", reply_to_message: {message_id: 3, from: {id: USER}, text: `look ${LINK}?s=19`}}});
+    await handleUpdate(d, {message: {message_id: 7, chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, from: {id: ADMIN}, text: "/raid 30 20m", reply_to_message: {message_id: 3, from: {id: USER}, text: `look ${LINK}?s=19`}}});
     assert.ok(await activeRaid(db, GROUP));
     assert.match(said(calls).at(-1)!.body.text, /Likes<\/b> 5 \/ 30/);
   } finally {
@@ -328,6 +329,89 @@ test("quick replies and raids live together: a saved reply answers, an X post li
     assert.equal(await activeRaid(db, GROUP), null);
     await handleUpdate(d, group("/filter raid hi"));
     assert.match(said(calls).at(-1)!.body.text, /already one of my commands/);
+  } finally {
+    x.restore();
+  }
+});
+
+const tap = (data: string, from = ADMIN, id = 77) => ({callback_query: {id: "q", from: {id: from}, data, message: {message_id: id, chat: {id: Number(GROUP)}}}});
+const gone = (calls: any[]) => calls.filter((c) => c.method === "deleteMessage").map((c) => c.body.message_id).sort((a, b) => a - b);
+
+test("an admin picks 20 min, 30 min or 1 hour; the link stays until the raid starts, then goes", async () => {
+  const x = mockX();
+  try {
+    for (const [mins, how] of [[20, "s"], [60, "l"], [60, "d"]] as const) {
+      const {d, db, calls} = setup();
+      d.now = 1_000_000;
+      await handleUpdate(d, group(LINK, USER));
+      const kb = said(calls).at(-1)!.body.reply_markup.inline_keyboard;
+      assert.deepEqual(kb[0].map((b: any) => b.text), ["⏱ 20 min", "✅ 30 min", "⏱ 1 hour"]);
+      await handleUpdate(d, tap(`r:t:${TWEET}:${mins}`, USER));
+      assert.equal(calls.filter((c) => c.method === "editMessageReplyMarkup").length, 0, "members can't change it");
+      await handleUpdate(d, tap(`r:t:${TWEET}:${mins}`));
+      const now = calls.find((c) => c.method === "editMessageReplyMarkup")!.body.reply_markup.inline_keyboard;
+      assert.deepEqual(now[0].filter((b: any) => b.text.startsWith("✅")).map((b: any) => b.callback_data), [`r:t:${TWEET}:${mins}`]);
+      assert.deepEqual(gone(calls), []);
+      const start = now.flat().find((b: any) => b.callback_data === `r:${how}:${TWEET}:${mins}`);
+      assert.ok(start && start.callback_data.length <= 64);
+      await handleUpdate(d, tap(start.callback_data));
+      const r = (await activeRaid(db, GROUP))!;
+      assert.deepEqual([r.ends_at - r.started_at, r.lock, r.t_likes, r.tweet_url], [mins * 60_000, how === "l" ? 1 : 0, how === "d" ? 40 : 20, LINK]);
+      assert.deepEqual(gone(calls), [5, 77]);
+    }
+  } finally {
+    x.restore();
+  }
+});
+
+test("/raid without a time asks how long and keeps its targets; with a time it starts at once; both remove the link", async () => {
+  const x = mockX();
+  try {
+    const {d, db, calls} = setup();
+    d.now = 1_000_000;
+    await handleUpdate(d, group(`/raid ${LINK} 77 lock`));
+    assert.equal(await activeRaid(db, GROUP), null);
+    assert.match(said(calls).at(-1)!.body.text, /Raid this post[\s\S]*❤️ 77/);
+    await handleUpdate(d, tap(`r:s:${TWEET}:60`));
+    const r = (await activeRaid(db, GROUP))!;
+    assert.deepEqual([r.t_likes, r.lock, r.ends_at - r.started_at], [77, 1, 3600_000]);
+    assert.deepEqual(gone(calls), [5, 77]);
+    const b = setup();
+    b.d.now = 1_000_000;
+    await handleUpdate(b.d, {message: {message_id: 8, chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, from: {id: ADMIN}, text: "/raid 20m", reply_to_message: {message_id: 3, from: {id: USER}, text: LINK}}});
+    assert.equal((await activeRaid(b.db, GROUP))!.ends_at, 1_000_000 + 20 * 60_000);
+    assert.deepEqual(gone(b.calls), [3, 8], "the link and the command");
+    const c = setup({failSend: true});
+    await handleUpdate(c.d, group(`/raid ${LINK} 20m`));
+    assert.deepEqual(gone(c.calls), [], "the link stays when the raid couldn't be posted");
+  } finally {
+    x.restore();
+  }
+});
+
+test("Cancel raid: admins only, unlocks the chat, and an old button can't cancel a newer raid", async () => {
+  const x = mockX();
+  try {
+    const {d, db, calls} = setup();
+    d.now = 1_000_000;
+    await handleUpdate(d, group(`/raid ${LINK} 100 1h lock`));
+    const btn = said(calls).at(-1)!.body.reply_markup.inline_keyboard.flat().find((b: any) => /Cancel raid/.test(b.text));
+    const said1 = () => calls.filter((c) => c.method === "answerCallbackQuery").at(-1)!.body.text;
+    await handleUpdate(d, tap(btn.callback_data, USER));
+    assert.match(said1(), /Only admins/);
+    assert.ok(await activeRaid(db, GROUP));
+    await handleUpdate(d, tap(btn.callback_data));
+    assert.equal(await activeRaid(db, GROUP), null);
+    assert.equal(calls.filter((c) => c.method === "setChatPermissions").at(-1)!.body.permissions.can_send_messages, true);
+    const card = calls.filter((c) => c.method === "editMessageText").at(-1)!.body;
+    assert.match(card.text, /RAID CANCELLED/);
+    assert.ok(!JSON.stringify(card.reply_markup).includes("Cancel"));
+    await handleUpdate(d, group(`/raid ${LINK} 100 30m`));
+    await handleUpdate(d, tap(btn.callback_data));
+    assert.match(said1(), /already over/);
+    assert.ok(await activeRaid(db, GROUP));
+    await handleUpdate(d, group("/cancelraid"));
+    assert.equal(await activeRaid(db, GROUP), null);
   } finally {
     x.restore();
   }

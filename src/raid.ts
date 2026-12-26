@@ -121,32 +121,42 @@ export async function chatRaidDefaults(db: D1Database, chatId: string): Promise<
 export const optionsText = (o: RaidOptions) =>
   `❤️ ${o.targets.likes} · 🔁 ${o.targets.retweets} · 💬 ${o.targets.replies}${o.targets.bookmarks ? ` · 🔖 ${o.targets.bookmarks}` : ""} · ⏱ ${o.minutes}m${o.lock ? " · 🔒" : ""}`;
 
-/** The reply when someone posts an X link: what the post has now, and Start Raid buttons. */
+/** The raid lengths an admin can pick with one tap. */
+export const TIMES = [20, 30, 60];
+const timeText = (m: number) => (m % 60 ? `${m} min` : m === 60 ? "1 hour" : `${m / 60} hours`);
+
+/** The reply when someone posts an X link: what the post has now, how long, and Start Raid buttons. */
 export function offerText(counts: Counts | null, o: RaidOptions): string {
   return [
     "⚔️ <b>Raid this post?</b>",
     counts ? `Now: ❤️ ${counts.likes} · 🔁 ${counts.retweets} · 💬 ${counts.replies}${counts.bookmarks ? ` · 🔖 ${counts.bookmarks}` : ""}` : "",
-    `Targets: ${optionsText(o)}`,
-    "<i>Admins: tap to start.</i>",
+    `Targets: ${optionsText(o).replace(/ · ⏱ \d+m/, "")}`,
+    "<i>Admins: choose how long, then start.</i>",
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-export function offerButtons(tweetId: string) {
+/** The picked time travels in the buttons, so nothing has to be saved while an admin decides. */
+export function offerButtons(tweetId: string, minutes: number, own = minutes) {
+  const times = [...new Set([...TIMES, own])].sort((a, b) => a - b);
   return {
     inline_keyboard: [
+      times.map((t) => ({text: `${t === minutes ? "✅" : "⏱"} ${timeText(t)}`, callback_data: `r:t:${tweetId}:${t}`})),
       [
-        {text: "⚔️ Start Raid", callback_data: `r:s:${tweetId}`},
-        {text: "🔒 Raid + Lock", callback_data: `r:l:${tweetId}`},
+        {text: "⚔️ Start Raid", callback_data: `r:s:${tweetId}:${minutes}`},
+        {text: "🔒 Raid + Lock", callback_data: `r:l:${tweetId}:${minutes}`},
       ],
       [
-        {text: "🔥 Double targets", callback_data: `r:d:${tweetId}`},
+        {text: "🔥 Double targets", callback_data: `r:d:${tweetId}:${minutes}`},
         {text: "✖️ Dismiss", callback_data: `r:x:${tweetId}`},
       ],
     ],
   };
 }
+
+/** True when the words say how long the raid runs, like 20m or 1h. */
+export const hasTime = (args: string[]) => args.some((a) => /^\d{1,3}(m|min|mins|h)$/i.test(a));
 
 /* ---------- live counts (free public X mirrors, no API key) ---------- */
 
@@ -205,7 +215,7 @@ export function raidText(r: Raid, now = Date.now()): string {
         ? "✅ <b>RAID COMPLETE</b> ✅"
         : r.status === "expired"
           ? "⌛ <b>RAID TIME UP</b>"
-          : "🛑 <b>RAID ENDED</b>";
+          : "🛑 <b>RAID CANCELLED</b>";
   const lines = [head, "", `🎯 <a href="${esc(r.tweet_url)}">Open the post</a>`, ""];
   for (const [k, icon, label] of KEYS) {
     const want = target(r, k);
@@ -237,6 +247,7 @@ export function raidButtons(r: Raid) {
         {text: "💬 Reply", url: `https://x.com/intent/tweet?in_reply_to=${id}`},
         {text: "🔗 Open post", url: r.tweet_url},
       ],
+      [{text: "🛑 Cancel raid (admins)", callback_data: `rc:${r.id}`}],
     ],
   };
 }
@@ -342,13 +353,14 @@ async function finish(db: D1Database, tg: Telegram, r: Raid, status: Raid["statu
       ? `🏆 <b>Raid complete!</b> All targets hit in ${mins(now - r.started_at)} min. Thanks, raiders!${r.lock ? "\n🔓 Chat unlocked." : ""}`
       : status === "expired"
         ? `⌛ <b>Raid time is up.</b>${r.lock ? "\n🔓 Chat unlocked." : ""}`
-        : `🛑 Raid ended.${r.lock ? "\n🔓 Chat unlocked." : ""}`;
+        : `🛑 Raid cancelled.${r.lock ? "\n🔓 Chat unlocked." : ""}`;
   await tg.call("sendMessage", {chat_id: r.chat_id, text: msg, parse_mode: "HTML", reply_to_message_id: r.message_id ?? undefined});
 }
 
-export async function endRaid(db: D1Database, tg: Telegram, chatId: string, now = Date.now()): Promise<boolean> {
+/** Ends the raid running here. With `id`, only that one: an old button can't end a newer raid. */
+export async function endRaid(db: D1Database, tg: Telegram, chatId: string, now = Date.now(), id?: number): Promise<boolean> {
   const r = await activeRaid(db, chatId);
-  if (!r) return false;
+  if (!r || (id && r.id !== id)) return false;
   await finish(db, tg, r, "ended", now);
   return true;
 }

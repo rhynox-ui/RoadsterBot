@@ -9,7 +9,7 @@ import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from
 import {checkMessage, getSettings, GUARD_COMMANDS, GUARD_NAMES, guardCommand, guardKeyboard, guardMenuText, guardToggle, isGuardCommand, onJoin, onVerifyTap, senderIsAdmin} from "./guard";
 import {onPortalTap, parseVerifyStart, setPortal, startVerify} from "./portal";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
-import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions} from "./raid";
+import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, MAX_MINUTES, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions, type RaidRequest} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
@@ -285,7 +285,7 @@ export const GROUP_COMMANDS = [
   {command: "emoji", description: "Buy emoji"},
   {command: "sells", description: "Sell alerts on or off"},
   {command: "raid", description: "Start a raid on an X post"},
-  {command: "endraid", description: "End the raid"},
+  {command: "endraid", description: "Cancel the raid"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "filter", description: "Add a reply, like /website"},
   {command: "filters", description: "All replies here"},
@@ -298,7 +298,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "cancelraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -372,8 +372,8 @@ export function helpText(): string {
     "",
     "<b>Raids</b>",
     "/raid link 50 30 20: likes, reposts, replies",
-    "Add <code>10</code> more for bookmarks, <code>45m</code> for time, <code>lock</code> to lock the chat",
-    "/endraid: stop the raid",
+    "Add <code>10</code> more for bookmarks, <code>20m</code> or <code>1h</code> for time, <code>lock</code> to lock the chat",
+    "/endraid: cancel the raid",
     "Post any X link and I offer a raid (/autoraid on or off)",
     "/raidset 50 30 20 10 30m: default targets here",
     "",
@@ -491,9 +491,39 @@ async function answerRaidAsk(d: Deps, m: Msg, chatId: string, text: string, bot:
     await d.tg.send(chatId, req.error);
     return true;
   }
-  const err = await startRaid(d.db, d.tg, chatId, req, now);
-  if (err) await d.tg.send(chatId, err);
+  await beginRaid(d, chatId, req, hasTime(words), [m.message_id, to.message_id]);
   return true;
+}
+
+const raidReqKey = (chatId: string, tweetId: string) => `raidreq:${chatId}:${tweetId}`;
+type RaidDraft = {o: RaidOptions; url: string; gone: number[]};
+
+/** Removes the messages the raid card replaces. Needs the "Delete messages" right; without it they just stay. */
+async function removeMessages(d: Deps, chatId: string, ids: (number | undefined)[]) {
+  for (const id of new Set(ids)) if (id) await d.tg.call("deleteMessage", {chat_id: chatId, message_id: id});
+}
+
+/** An admin asked for a raid. With a time it starts now; without one they first pick how long. `gone`: messages to remove at the start. */
+async function beginRaid(d: Deps, chatId: string, req: RaidRequest, timed: boolean, gone: number[]) {
+  const now = d.now ?? Date.now();
+  if (timed || (await activeRaid(d.db, chatId))) {
+    const err = await startRaid(d.db, d.tg, chatId, req, now);
+    if (err) await d.tg.send(chatId, err);
+    else await removeMessages(d, chatId, gone);
+    return;
+  }
+  const o: RaidOptions = {targets: req.targets, minutes: req.minutes, lock: req.lock};
+  await setMeta(d.db, raidReqKey(chatId, req.tweetId), JSON.stringify({o, url: req.url, gone} satisfies RaidDraft), now);
+  await d.tg.send(chatId, offerText(await fetchCounts(req.tweetId), o), {reply_markup: offerButtons(req.tweetId, o.minutes)});
+}
+
+async function raidDraft(d: Deps, chatId: string, tweetId: string): Promise<RaidDraft | null> {
+  const row = await getMeta(d.db, raidReqKey(chatId, tweetId));
+  try {
+    return row && (d.now ?? Date.now()) - row.ts < 24 * 3600_000 ? (JSON.parse(row.value) as RaidDraft) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Someone posted an X link: show the post's numbers and Start Raid buttons (admins tap). */
@@ -509,7 +539,9 @@ async function offerRaid(d: Deps, m: Msg, chatId: string, text: string) {
   if (seen && now - seen.ts < 10 * 60_000) return;
   await setMeta(d.db, key, "1", now);
   const counts = await fetchCounts(post.tweetId);
-  await d.tg.send(chatId, offerText(counts, await chatRaidDefaults(d.db, chatId)), {reply_to_message_id: m.message_id, reply_markup: offerButtons(post.tweetId)});
+  const o = await chatRaidDefaults(d.db, chatId);
+  await setMeta(d.db, raidReqKey(chatId, post.tweetId), JSON.stringify({o, url: post.url, gone: [m.message_id]} satisfies RaidDraft), now);
+  await d.tg.send(chatId, offerText(counts, o), {reply_to_message_id: m.message_id, reply_markup: offerButtons(post.tweetId, o.minutes)});
 }
 
 /** The admin rights protection needs that the bot doesn't have. Empty when all is fine. */
@@ -643,19 +675,21 @@ async function onGroup(d: Deps, m: Msg) {
   }
   if (c.cmd === "raid") {
     let args = c.args;
+    const gone = [m.message_id];
     // /raid sent as a reply to a message with an X link uses that link.
     if (!args.some((a) => findPost(a))) {
       const p = findPost(m.reply_to_message?.text ?? m.reply_to_message?.caption ?? "");
-      if (p) args = [p.url, ...args];
+      if (p) {
+        args = [p.url, ...args];
+        gone.push(m.reply_to_message!.message_id);
+      }
     }
     if (!args.some((a) => findPost(a))) return askRaidLink(d, chatId, m.message_id, args);
     const req = parseRaid(args, await chatRaidDefaults(d.db, chatId));
     if ("error" in req) return void (await say(req.error));
-    const err = await startRaid(d.db, d.tg, chatId, req, d.now ?? Date.now());
-    if (err) await say(err);
-    return;
+    return beginRaid(d, chatId, req, hasTime(args), gone);
   }
-  if (c.cmd === "endraid" || c.cmd === "stopraid") {
+  if (c.cmd === "endraid" || c.cmd === "stopraid" || c.cmd === "cancelraid") {
     if (!(await endRaid(d.db, d.tg, chatId, d.now ?? Date.now()))) await say("No raid is running here.");
     return;
   }
@@ -917,7 +951,14 @@ async function onCallback(d: Deps, q: any) {
   }
   const pm = /^pv:(-\d{1,20}):([0-5])$/.exec(data);
   if (pm) return onPortalTap({db: d.db, tg: d.tg, now: d.now}, q, pm[1], Number(pm[2]));
-  const rm = /^r:([sldx]):(\d{5,25})$/.exec(data);
+  const rc = /^rc:(\d{1,12})$/.exec(data);
+  if (rc) {
+    const chatId = String(q.message?.chat?.id ?? "");
+    if (!chatId || !(await isAdmin(d, chatId, userId))) return void (await answer("Only admins can cancel a raid."));
+    const ended = await endRaid(d.db, d.tg, chatId, d.now ?? Date.now(), Number(rc[1]));
+    return void (await answer(ended ? "Raid cancelled" : "This raid is already over."));
+  }
+  const rm = /^r:([sldxt]):(\d{5,25})(?::(\d{1,3}))?$/.exec(data);
   if (rm) {
     const chatId = String(q.message?.chat?.id ?? "");
     if (!chatId || !(await isAdmin(d, chatId, userId))) return void (await answer("Only admins can start a raid."));
@@ -926,18 +967,26 @@ async function onCallback(d: Deps, q: any) {
       await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
       return;
     }
-    const base: RaidOptions = await chatRaidDefaults(d.db, chatId);
+    const draft = await raidDraft(d, chatId, rm[2]);
+    const saved: RaidOptions = draft?.o ?? (await chatRaidDefaults(d.db, chatId));
+    const base: RaidOptions = {...saved, minutes: rm[3] ? Math.min(MAX_MINUTES, Math.max(1, Number(rm[3]))) : saved.minutes};
+    if (rm[1] === "t") {
+      await answer();
+      await d.tg.call("editMessageReplyMarkup", {chat_id: chatId, message_id: msgId, reply_markup: offerButtons(rm[2], base.minutes, saved.minutes)});
+      return;
+    }
     const t = base.targets;
     const o: RaidOptions =
       rm[1] === "d"
         ? {...base, targets: {likes: t.likes * 2, retweets: t.retweets * 2, replies: t.replies * 2, bookmarks: t.bookmarks * 2}}
         : {...base, lock: rm[1] === "l" ? true : base.lock};
     const from = findPost(q.message?.reply_to_message?.text ?? q.message?.reply_to_message?.caption ?? "");
-    const url = from?.tweetId === rm[2] ? from.url : `https://x.com/i/web/status/${rm[2]}`;
+    const url = draft?.url ?? (from?.tweetId === rm[2] ? from.url : `https://x.com/i/web/status/${rm[2]}`);
     const err = await startRaid(d.db, d.tg, chatId, {tweetId: rm[2], url, ...o}, d.now ?? Date.now());
     if (err) return void (await answer(err.replace(/<[^>]+>/g, "")));
     await answer("Raid started ⚔️");
-    await d.tg.call("deleteMessage", {chat_id: chatId, message_id: msgId});
+    // The raid card shows the post, so the offer and the message with the link go away.
+    await removeMessages(d, chatId, [msgId, ...(draft?.gone ?? []), from?.tweetId === rm[2] ? q.message?.reply_to_message?.message_id : undefined]);
     return;
   }
   // Leaderboard: pages and tabs open in the same message, for anyone.
