@@ -79,8 +79,10 @@ reply to a message), list them with `/filters` and remove them with `/stopfilter
 
 **Trading** (private chat only, off until the `WALLET_SECRET` secret is set)
 
-- `/start` opens trading. `/trade`, or just paste a token address: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
+- `/start` opens trading. `/trade`, or just send a token address, its memeko / explorer / chart link or `$TICKER`: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
   and buttons for amount, slippage, **BUY / SELL**, chart and PnL. Also `/positions`, `/wallet`, `/withdraw`.
+- Who answers a private message is decided in one place, `src/trade/route.ts`: a command always means the same and closes open
+  questions; else the newest open question gets the message; else a token opens its card; else a hint with the menu.
 - memeko's curve before graduation; after it, the best price of ArcherSwap (both routers), IceCreamSwap, ShadowSwap, OpenEx,
   LFGSwap and SushiSwap v2. Not included: v3-style pools (SushiSwap v3, IceCreamSwap v3, COREx, Molten).
 - Each person gets one wallet. Its key is saved encrypted (AES-256-GCM) and can be exported. The bot never asks for a key.

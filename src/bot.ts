@@ -14,6 +14,7 @@ import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplie
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
 import {onTradeMessage, onTradeTap, tradeOn} from "./trade";
+import {poolToken, tokenIn} from "./trade/route";
 import {clearPending} from "./trade/store";
 
 export interface Deps {
@@ -127,8 +128,9 @@ export type Resolved = {ok: true; token: string; symbol: string; memeko: boolean
 export async function resolveToken(d: Deps, input: string): Promise<Resolved> {
   const s = input.trim();
   if (/^(all|\*)$/i.test(s)) return {ok: true, token: "*", symbol: "ALL MEMEKO", memeko: true};
-  if (isAddress(s)) {
-    const address = lc(s);
+  const ref = tokenIn(s);
+  if (ref) {
+    const address = ref.pool ? await poolToken(d.client, ref.address) : ref.address;
     const t = await ensureToken(d.db, d.client, address, d.now);
     if (!t) return {ok: false, message: "That isn't a token on Core. Send the token address (CA), like <code>0x9bef…e7fe</code>."};
     const curve = await memekoCurve(d.env, d.client, address).catch(() => null);
@@ -866,7 +868,7 @@ async function onPrivate(d: Deps, m: Msg) {
   const text: string = (m.text ?? "").trim();
   const c = parseCommand(text);
   const s = await getSession(d, userId);
-  if (await onTradeMessage(d, m, c, s ? (s.step === "ca" ? "waiting" : "open") : null)) return;
+  if (await onTradeMessage(d, m, c, s?.step ?? null, RESERVED)) return;
   if (c?.cmd === "start" || c?.cmd === "add" || c?.cmd === "settings") {
     const verify = c.cmd === "start" ? parseVerifyStart(c.args[0]) : null;
     if (verify) return startVerify({db: d.db, tg: d.tg, now: d.now}, userId, verify);
@@ -932,14 +934,6 @@ async function onCallback(d: Deps, q: any) {
   const answer = (text?: string) => d.tg.call("answerCallbackQuery", {callback_query_id: q.id, ...(text ? {text} : {})});
 
   if (data.startsWith("t:")) return onTradeTap(d, q, () => groupHome(d, me));
-  const ta = /^ta:(0x[0-9a-f]{40})$/.exec(data);
-  if (ta) {
-    const s = await getSession(d, userId);
-    if (!s) return void (await answer("Pick the group again first: /add"));
-    if (!(await isAdmin(d, s.chat, userId))) return void (await answer("Only admins of that chat can do this."));
-    await answer();
-    return addFromPrivate(d, userId, s.chat, ta[1]);
-  }
   // The guide: pages open in the same message, in groups and in private.
   const hm = /^h:([a-z]+)$/.exec(data);
   if (hm) {

@@ -19,7 +19,7 @@ const FEE_CAP_USD = 60;
 export const LOST_MS = 5 * 60_000;
 
 /** ShadowSwap uses its own wrapped CORE. */
-const SHADOW_WCORE = "0x191e94fa59739e188dce837f7f6978d84727ad01";
+export const SHADOW_WCORE = "0x191e94fa59739e188dce837f7f6978d84727ad01";
 /** Core exchanges (Uniswap v2 style). Each was checked on the chain: a practice swap gives exactly the quoted amount. */
 export const ROUTERS: readonly {address: Hex; name: string; wcore: Hex}[] = [
   {address: "0xf4579cd34c84ed8f10c11fd4a6ed51f4ac016b25", name: "ArcherSwap", wcore: WCORE},

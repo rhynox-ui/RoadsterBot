@@ -3,11 +3,13 @@
 import {isAddress as isRealAddress, parseEther} from "viem";
 import {erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
-import {coreUsd, ensureToken} from "../market";
+import {esc} from "../format";
+import {coreUsd, ensureToken, searchMemeko} from "../market";
 import type {Telegram} from "../telegram";
 import {balances, claimTap, feeBps, maxSend, openTrade, payFee, plainError, quote, settle, trade, tokenAbi, withdraw, withLock, type TradeDeps} from "./engine";
 import {sendCard, tokenInfo} from "./info";
 import {clearPending, ensureTradeTables, getPending, positionOf, setPending, tradedTokens, tradeOn, userWallet, walletKey, type Trade, type TradeUser} from "./store";
+import {poolToken, privateRoute, SCREENS, type Ref} from "./route";
 import * as ui from "./ui";
 
 export {tradeOn} from "./store";
@@ -15,7 +17,6 @@ export type Deps = TradeDeps & {tg: Telegram};
 type Hex = `0x${string}`;
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const COMMANDS = new Set(["trade", "buy", "positions", "wallet", "withdraw"]);
 /** The menu in the private chat once trading is on. */
 export const PRIVATE_COMMANDS = [
   {command: "start", description: "Open Roadster Trade"},
@@ -163,22 +164,61 @@ async function go(d: Deps, u: TradeUser, q: any, s: ui.State) {
   if (done) await redraw(d, u, q.message, {...s, amt: ""}, true);
 }
 
-/** A private message. True when it was for trading; false leaves it to the rest of the bot. */
-export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: string[]} | null, setup: "waiting" | "open" | null): Promise<boolean> {
+/** Ends whatever was being asked, in trading and in group setup. */
+async function closeQuestions(d: Deps, id: number) {
+  await clearPending(d.db, id);
+  await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`sess:${id}`).run();
+}
+
+/** The token address behind a link or $TICKER. Null when the person was already told what to do. */
+async function findToken(d: Deps, me: string, ref: Ref): Promise<string | null> {
+  if ("ticker" in ref) {
+    const hits = await searchMemeko(d.db, ref.ticker);
+    if (hits.length === 1) return hits[0].address;
+    if (!hits.length) await d.tg.send(me, `No memeko token is called $${esc(ref.ticker)}. Paste its address instead.`, {reply_markup: {inline_keyboard: [[ui.MENU_BTN]]}});
+    else
+      await d.tg.send(me, `More than one token is called $${esc(ref.ticker)}. Which one?`, {
+        reply_markup: {inline_keyboard: [...hits.slice(0, 8).map((h) => [{text: `${h.name.slice(0, 24)} · ${h.address.slice(0, 6)}…${h.address.slice(-4)}`, callback_data: ui.pack("o", {token: h.address, side: "b", amt: "", slip: 500})}]), [ui.MENU_BTN]]},
+      });
+    return null;
+  }
+  return ref.pool ? poolToken(d.client, ref.address) : ref.address;
+}
+
+/**
+ * A private message. `step` is what group setup is waiting for. True when it was answered here; false leaves it to the
+ * group side (its setup, its links and /leaderboard). See route.ts for the rules.
+ */
+export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: string[]} | null, step: string | null, groupCommands: ReadonlySet<string>): Promise<boolean> {
   const id: number = m.from.id;
   const me = String(id);
   if (!tradeOn(d.env)) {
-    if (!c || !COMMANDS.has(c.cmd)) return false;
+    if (!c || !SCREENS.has(c.cmd)) return false;
     await d.tg.send(me, "Trading isn't switched on yet. Please check back soon.\n\nFor buy alerts and raids in your group, send /add.");
     return true;
   }
-  const text: string = (m.text ?? "").trim();
-  const deep = c?.cmd === "start" ? /^b_(0x[0-9a-fA-F]{40})$/.exec(c.args[0] ?? "")?.[1] : undefined;
-  // A plain /start opens trading; links with something behind /start (group setup, verify) go where they always went.
-  const home = c?.cmd === "start" && !c.args.length;
-  if (home) {
+  const text: string = (m.text ?? m.caption ?? "").trim();
+  const pending = c ? null : await getPending(d.db, id, d.now);
+  const r = privateRoute({cmd: c?.cmd ?? null, args: c?.args ?? [], text, step, pending, groupCommands});
+  if (r.to === "group") {
+    if (c) await closeQuestions(d, id);
+    return false;
+  }
+  if (r.to !== "answer") await closeQuestions(d, id);
+  if (r.to === "help") {
+    await d.tg.send(me, ui.HELP, {reply_markup: ui.HELP_BUTTONS});
+    return true;
+  }
+  if (r.to === "grouponly") {
+    await d.tg.send(me, `/${c!.cmd} works in your group: send it there. Or set the group up from here.`, {reply_markup: ui.GROUP_BUTTONS});
+    return true;
+  }
+  if (r.to === "unknown") {
+    await d.tg.send(me, "To trade, send me a <b>token address</b>, a <b>memeko link</b> or a <b>$TICKER</b>. For everything else, tap a button. 👇", {reply_markup: ui.MENU});
+    return true;
+  }
+  if (r.to === "home") {
     try {
-      await clearPending(d.db, id);
       await ensureTradeTables(d.db);
       const u = await userWallet(d.db, d.env, id, d.now);
       // Takes away the "Select a group" keys left from group setup, so the menu stands alone.
@@ -192,42 +232,19 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
       return false;
     }
   }
-  if (c?.cmd === "help") {
-    await clearPending(d.db, id);
-    await d.tg.send(me, ui.HELP, {reply_markup: ui.HELP_BUTTONS});
-    return true;
-  }
-  if (c && !COMMANDS.has(c.cmd) && !deep) {
-    await clearPending(d.db, id); // another command: forget what trading was asking for
-    return false;
-  }
-  const pending = c ? null : await getPending(d.db, id, d.now);
-  const ca = isAddress(text);
-  if (!c && !pending && (!ca || setup === "waiting")) return false;
   return guarded(d, me, async () => {
     await ensureTradeTables(d.db);
-    if (!c && !pending) {
-      // Setting up a group and pasting an address: it could mean either, so ask.
-      if (setup === "open") {
-        await d.tg.send(me, "What should I do with this token?", {
-          reply_markup: {inline_keyboard: [[{text: "💰 Trade it", callback_data: ui.pack("o", {token: text.toLowerCase(), side: "b", amt: "", slip: 500})}, {text: "🔔 Add buy alerts", callback_data: `ta:${text.toLowerCase()}`}]]},
-        });
-        return;
-      }
-      const u = await userWallet(d.db, d.env, id, d.now);
-      return openCard(d, u, {token: text.toLowerCase(), side: "b", amt: "", slip: u.slippage});
-    }
     const u = await userWallet(d.db, d.env, id, d.now);
-    if (c) {
-      await clearPending(d.db, id);
-      const token = deep ?? c.args.find((a) => isAddress(a));
-      if (token) return openCard(d, u, {token: token.toLowerCase(), side: "b", amt: "", slip: u.slippage});
-      if (c.cmd === "positions") return positions(d, u);
-      if (c.cmd === "wallet") return wallet(d, u);
-      if (c.cmd === "withdraw") return askWithdraw(d, u);
-      return menu(d, u);
+    if (r.to === "answer") return onTyped(d, u, text, pending!);
+    if (r.to === "token") {
+      const token = await findToken(d, me, r.ref);
+      return token ? openCard(d, u, {token, side: "b", amt: "", slip: u.slippage}) : undefined;
     }
-    return onTyped(d, u, text, pending!);
+    if (r.to !== "screen") return;
+    if (r.cmd === "positions") return positions(d, u);
+    if (r.cmd === "wallet") return wallet(d, u);
+    if (r.cmd === "withdraw") return askWithdraw(d, u);
+    return menu(d, u);
   });
 }
 
@@ -250,7 +267,7 @@ async function onTyped(d: Deps, u: TradeUser, text: string, p: NonNullable<Await
     if (!isAddress(text) || !isRealAddress(text)) return void (await say("That isn't a valid address. Copy it again from your wallet and send it here."));
     if (/^0x0{40}$/.test(text) || text.toLowerCase() === u.address.toLowerCase()) return void (await say("CORE can't be sent to that address. Send another one."));
     // CORE sent to a token contract is lost. Other contracts (a Safe wallet) are fine.
-    if (await d.client.readContract({address: text as Hex, abi: erc20Abi, functionName: "totalSupply"}).then(() => true, () => false)) return void (await say("That is a token's address, not a wallet. Send a wallet address."));
+    if (await d.client.readContract({address: text as Hex, abi: erc20Abi, functionName: "totalSupply"}).then(() => true, () => false)) return void (await d.tg.send(u.user_id, "That is a token's address, not a wallet, so I won't send CORE there. Send a wallet address, or trade the token.", {reply_markup: {inline_keyboard: [[{text: "💰 Trade it", callback_data: ui.pack("o", {token: text.toLowerCase(), side: "b", amt: "", slip: 500})}, {text: "Cancel", callback_data: "t:menu"}]]}}));
     await setPending(d.db, id, {t: "wamount", to: text}, d.now);
     return void (await d.tg.send(u.user_id, ui.withdrawText(await maxSend(d, u), text), {reply_markup: ui.WITHDRAW}));
   }
@@ -279,9 +296,12 @@ async function onTyped(d: Deps, u: TradeUser, text: string, p: NonNullable<Await
     return openCard(d, u, s);
   }
   if (p.t === "ca") {
-    if (!isAddress(text)) return void (await say("Send the token address. It starts with <b>0x</b>."));
+    // Addresses and links never get here (see route.ts). A name works with or without the $.
+    if (!/^\$?[A-Za-z0-9_.-]{1,24}$/.test(text)) return void (await say("Send the token's address, its memeko link, or its $TICKER."));
+    const token = await findToken(d, u.user_id, {ticker: text.replace(/^\$/, "")});
+    if (!token) return;
     await clearPending(d.db, id);
-    return openCard(d, u, {token: text.toLowerCase(), side: "b", amt: "", slip: u.slippage});
+    return openCard(d, u, {token, side: "b", amt: "", slip: u.slippage});
   }
   await clearPending(d.db, id);
   return menu(d, u);
@@ -298,13 +318,15 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
   const data: string = q.data;
   if (data === "t:alerts") {
     await answer();
-    await clearPending(d.db, id);
+    await closeQuestions(d, id);
     return void (await openAlerts());
   }
   await guarded(d, me, async () => {
     await ensureTradeTables(d.db);
     const u = await userWallet(d.db, d.env, id, d.now);
     const on = q.message;
+    // Using trading ends a question group setup still had open, so the next message can't land there.
+    await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`sess:${id}`).run();
     const p = ui.unpack(data);
     if (p) {
       const {op, s} = p;
@@ -314,6 +336,8 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
         return go(d, u, q, s);
       }
       await answer();
+      // Another token or button: a number typed later must not change an older card.
+      await clearPending(d.db, id);
       if (op === "o") return openCard(d, u, {...s, slip: u.slippage});
       if (op === "c") {
         if (s.slip !== u.slippage && ui.SLIPS.includes(s.slip)) await d.db.prepare("UPDATE trade_users SET slippage = ? WHERE user_id = ?").bind(s.slip, me).run();
@@ -368,7 +392,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
     if (data === "t:help") return show(d, me, on, ui.HELP, ui.HELP_BUTTONS);
     if (data === "t:buy") {
       await setPending(d.db, id, {t: "ca"}, d.now);
-      return void (await d.tg.send(me, "Send me the <b>token address</b> you want to trade."));
+      return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>."));
     }
     if (data === "t:pos") return positions(d, u, on);
     if (data === "t:wal") return wallet(d, u, on);

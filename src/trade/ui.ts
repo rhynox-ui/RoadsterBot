@@ -138,7 +138,7 @@ export const menuText = (address: string, bal: bigint, usd: number | null) =>
     "🏎️ <b>Roadster Trade</b>",
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
     "",
-    "• Paste a <b>token address</b> to pull up a buy card",
+    "• Send a <b>token address</b>, memeko link or $TICKER to pull up a buy card",
     `• You trade with <b>CORE</b>.${bal > 0n ? "" : " Fund your wallet to start"}`,
     "",
     `👛 Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
@@ -157,6 +157,8 @@ export const MENU: Markup = {
   ],
 };
 
+export const GROUP_BUTTONS: Markup = {inline_keyboard: [[{text: "🔔 Group bot", callback_data: "t:alerts"}, MENU_BTN]]};
+
 export const settingsText = (slip: number, fee: number) =>
   ["⚙️ <b>Settings</b>", "", `Slippage: <b>${pct(slip)}</b>`, "How much the price may move while your trade goes through. Higher = fewer failed trades, but maybe a worse price.", ...(fee ? ["", `Bot fee: ${pct(fee)} of each buy and sell`] : [])].join("\n");
 export const settingsButtons = (slip: number): Markup => ({
@@ -167,7 +169,7 @@ export const HELP = [
   "❓ <b>How to trade</b>",
   "",
   "1️⃣ Tap 👛 Wallet and send <b>CORE</b> (Core network) to your address",
-  "2️⃣ Paste a <b>token address</b> here",
+  "2️⃣ Send me a <b>token address</b>, memeko link or $TICKER",
   "3️⃣ Pick an amount, then tap 🟢 <b>BUY</b>",
   "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
   "",

@@ -3,7 +3,7 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import {decodeFunctionData, encodeAbiParameters, keccak256, pad, parseEther, parseTransaction, recoverTransactionAddress} from "viem";
 import {privateKeyToAccount} from "viem/accounts";
-import {handleUpdate} from "../src/bot";
+import {GROUP_COMMANDS, handleUpdate, RESERVED} from "../src/bot";
 import {TOPIC} from "../src/chain";
 import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
@@ -12,10 +12,12 @@ import {pictureType, safeUrl} from "../src/trade/info";
 import {ensureTradeTables, position, setPending, TRADE_TABLES, tradeOn, type Trade} from "../src/trade/store";
 import {cleanAmount, pack, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
+import {privateRoute, tokenIn} from "../src/trade/route";
 import {env, fakeClient, fakeTelegram, memoryD1, mockFetch} from "./helpers";
 
 const TOKEN = "0x9bef3427e345dede701f75d3255e8e329df7e7fe";
 const CURVE = "0x8692374f762a228f14c9d8fe83cbfc25262ac0b1";
+const LINK = `https://www.memeko.fun/token/${TOKEN}/`;
 const USER = 42;
 const ADMIN = 7;
 const GROUP = "-100500";
@@ -347,7 +349,7 @@ test("without WALLET_SECRET the bot is as before: no trade button, no wallet, ad
   }
 });
 
-test("group setup and trading don't mix: the address asked for goes to alerts, later ones ask, newest question wins", async () => {
+test("group setup and trading don't mix: the address asked for goes to alerts, later ones to trading, newest question wins", async () => {
   const x = setup();
   try {
     await chatRow(x.db);
@@ -357,11 +359,13 @@ test("group setup and trading don't mix: the address asked for goes to alerts, l
     const watch = () => x.db.prepare("SELECT COUNT(*) AS n FROM watches").first<{n: number}>().then((r) => r!.n);
     assert.equal(await watch(), 1);
     assert.ok(!x.calls.some((c) => c.method === "sendPhoto"));
+    // The question is answered, so the next address is for trading and never slips into the group.
     await x.db.prepare("DELETE FROM watches").run();
     await x.say(TOKEN, ADMIN);
-    assert.equal(await watch(), 0, "not added without asking");
-    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Trade it.*Add buy alerts/);
-    await x.tap(`ta:${TOKEN}`, {from: {id: ADMIN}, message: {message_id: 9, chat: {id: ADMIN, type: "private"}}});
+    assert.equal(await watch(), 0);
+    assert.equal(x.calls.at(-1)!.method, "sendPhoto");
+    await x.say(`/start g${GROUP}`, ADMIN);
+    await x.say(LINK, ADMIN); // group setup takes links too
     assert.equal(await watch(), 1);
     // A number typed for an alert setting still reaches that setting.
     const w = await x.db.prepare("SELECT id FROM watches").first<{id: number}>();
@@ -494,6 +498,99 @@ test("typing an amount after ✏️ opens the card with it; a command in between
     const n = x.calls.length;
     await x.say("hello");
     assert.ok(!x.calls.slice(n).some((c) => /token address\. It starts/.test(c.body.text ?? "")));
+  } finally {
+    x.web.restore();
+  }
+});
+
+/* ---------- who answers what ---------- */
+
+test("a token is found in an address, any link to it, and text around it; never in a transaction or between two tokens", () => {
+  for (const t of [TOKEN, LINK, `look at ${LINK} now`, `https://scan.coredao.org/token/${TOKEN}?a=1`, `CA: ${TOKEN.toUpperCase().replace("0X", "0x")}`]) assert.equal(tokenIn(t)?.address, TOKEN, t);
+  assert.deepEqual(tokenIn(`https://www.geckoterminal.com/core/pools/${TOKEN}`), {address: TOKEN, pool: true});
+  for (const t of [`0x${"ab".repeat(32)}`, `${TOKEN} ${CURVE}`, "hello", ""]) assert.equal(tokenIn(t), null, t);
+});
+
+test("the rule table: every message has exactly one owner, whatever was open before", () => {
+  const go = (text: string, o: {step?: string; pending?: any} = {}) => {
+    const c = /^\/(\w+)\s*(.*)$/.exec(text);
+    const r = privateRoute({cmd: c?.[1] ?? null, args: c?.[2].split(" ").filter(Boolean) ?? [], text, step: o.step ?? null, pending: o.pending ?? null, groupCommands: RESERVED});
+    return r.to === "screen" ? r.cmd : r.to;
+  };
+  // Commands mean the same whatever question was open.
+  const open = [{}, {step: "ca"}, {step: "minbuy"}, {step: "buttons"}, {step: "media"}, {pending: {t: "ca"}}, {pending: {t: "amount", state: ""}}, {pending: {t: "to"}}, {pending: {t: "wok", to: "", amount: ""}}];
+  for (const o of open) {
+    for (const [t, want] of [["/start", "home"], [`/start b_${TOKEN}`, "token"], [`/start g${GROUP}`, "group"], ["/start v123", "group"], ["/trade", "trade"], [`/buy ${LINK}`, "token"], ["/trade $ROADSTER", "token"], ["/wallet", "wallet"], ["/positions", "positions"], ["/withdraw", "withdraw"], ["/help", "help"], ["/add", "group"], ["/settings", "group"], ["/leaderboard", "group"], ["/minbuy 50", "grouponly"], ["/raid x", "grouponly"], ["/ban", "grouponly"], ["/website", "unknown"]] as const) assert.equal(go(t, o), want, `${t} ${JSON.stringify(o)}`);
+  }
+  // No question open: tokens go to trading, the rest gets the hint.
+  for (const [t, want] of [[TOKEN, "token"], [LINK, "token"], ["$ROADSTER", "token"], ["hello", "unknown"], ["", "unknown"], ["https://x.com/a/status/1", "unknown"]] as const) assert.equal(go(t), want, t);
+  // Group setup is waiting.
+  for (const [t, step, want] of [[TOKEN, "ca", "group"], [LINK, "ca", "group"], ["$ROADSTER", "ca", "group"], ["50", "minbuy", "group"], [LINK, "minbuy", "token"], [`Buy - ${LINK}`, "buttons", "group"], ["", "media", "group"], [TOKEN, "media", "token"]] as const) assert.equal(go(t, {step}), want, `${t} ${step}`);
+  // Trading is waiting. An address for a withdrawal is where to send, never a new token.
+  for (const [t, p, want] of [["250", "amount", "answer"], [LINK, "amount", "token"], ["3", "slippage", "answer"], [LINK, "ca", "token"], ["ROADSTER", "ca", "answer"], [CURVE, "to", "answer"], [CURVE, "wamount", "answer"]] as const) assert.equal(go(t, {pending: {t: p}}), want, `${t} ${p}`);
+  // Every command shown in the group menu has an owner in private too.
+  for (const c of GROUP_COMMANDS) assert.notEqual(go(`/${c.command}`), "unknown", c.command);
+});
+
+test("real chat: link → card, $TICKER → card, group commands say where they work, and nothing says 'Pick the group'", async () => {
+  const x = setup();
+  try {
+    await x.say(LINK);
+    assert.equal(x.calls.at(-1)!.method, "sendPhoto");
+    await x.db.prepare("UPDATE tokens SET memeko = 1 WHERE address = ?").bind(TOKEN).run();
+    await x.say("$roadster");
+    assert.equal(x.calls.at(-1)!.method, "sendPhoto");
+    await x.tap("t:buy");
+    await x.say("ROADSTER");
+    assert.equal(x.calls.at(-1)!.method, "sendPhoto");
+    await x.say("$NOPE");
+    assert.match(x.texts().at(-1)!, /No memeko token/);
+    await x.say("/minbuy 50");
+    assert.match(x.texts().at(-1)!, /works in your group/);
+    await x.say("gm");
+    assert.match(x.texts().at(-1)!, /To trade, send me/);
+    assert.ok(!x.texts().some((t) => /Pick the group/.test(t)));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a question left open on one side never catches an answer meant for the other", async () => {
+  const x = setup();
+  const as = {from: {id: ADMIN}, message: {message_id: 9, chat: {id: ADMIN, type: "private"}}};
+  try {
+    await chatRow(x.db);
+    const watches = () => x.db.prepare("SELECT COUNT(*) AS n FROM watches").first<{n: number}>().then((r) => r!.n);
+    // Group setup asked for a token, then the person went trading.
+    await x.say(`/start g${GROUP}`, ADMIN);
+    await x.tap("t:menu", as);
+    await x.say(TOKEN, ADMIN);
+    assert.equal(await watches(), 0);
+    assert.equal(x.calls.at(-1)!.method, "sendPhoto");
+    // An amount was asked on one card, then another card was used: the number doesn't change the old one.
+    await x.tap(pack("x", st("b", "")), as);
+    await x.tap(pack("r", st("b", "")), as);
+    await x.say("250", ADMIN);
+    assert.match(x.texts().at(-1)!, /To trade, send me/);
+    // Withdraw was open, then /add: the pasted address is not a withdrawal any more.
+    await x.tap("t:wd", as);
+    await x.say("/add", ADMIN);
+    await x.say("0x1234567890123456789012345678901234567890", ADMIN);
+    assert.ok(!x.texts().slice(-1)[0].includes("You can send up to"));
+    assert.equal(x.s.sent.length, 0);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a pool link opens the token in it", async () => {
+  const x = setup();
+  const pool = "0x00000000000000000000000000000000000000aa";
+  const read = x.d.client.readContract;
+  x.d.client.readContract = async (q: any) => (q.functionName === "token0" ? "0x40375C92d9FAf44d2f9db9Bd9ba41a3317a2404f" : q.functionName === "token1" ? TOKEN : read(q));
+  try {
+    await x.say(`https://www.geckoterminal.com/core/pools/${pool}`);
+    assert.match(String(x.calls.at(-1)!.body.caption), new RegExp(TOKEN));
   } finally {
     x.web.restore();
   }
