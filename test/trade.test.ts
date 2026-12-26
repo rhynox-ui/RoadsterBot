@@ -372,6 +372,29 @@ test("group setup and trading don't mix: the address asked for goes to alerts, l
   }
 });
 
+test("/start opens trading first; setup links behind /start still work; the menu starts with /start, then trading", async () => {
+  const x = setup();
+  try {
+    await chatRow(x.db);
+    await x.say("/start");
+    assert.match(x.texts().at(-1)!, /Roadster Trade/);
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Buy alerts for my group/);
+    await x.say(`/start g${GROUP}`, ADMIN);
+    assert.doesNotMatch(x.texts().at(-1)!, /Roadster Trade/);
+    await tradeCron(x.d);
+    const menu = x.calls.find((c) => c.method === "setMyCommands")!.body;
+    assert.deepEqual(menu.commands.slice(0, 5).map((c: any) => c.command), ["start", "trade", "positions", "wallet", "withdraw"]);
+    assert.equal(menu.scope.type, "all_private_chats");
+    const status = () => x.db.prepare("SELECT value FROM meta WHERE key = 'trade:status'").first<{value: string}>().then((r) => r!.value);
+    assert.equal(await status(), "on");
+    x.d.env = {...x.d.env, WALLET_SECRET: "short"};
+    await tradeCron(x.d);
+    assert.match(await status(), /shorter than 32/);
+  } finally {
+    x.web.restore();
+  }
+});
+
 test("in groups nothing changes: /buy, /wallet and pasted addresses never open trading", async () => {
   const x = setup();
   try {

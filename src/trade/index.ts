@@ -18,6 +18,7 @@ type Hex = `0x${string}`;
 const COMMANDS = new Set(["trade", "buy", "positions", "wallet", "withdraw"]);
 /** The menu in the private chat once trading is on. */
 export const PRIVATE_COMMANDS = [
+  {command: "start", description: "Open Roadster Trade"},
   {command: "trade", description: "Buy and sell Core tokens"},
   {command: "positions", description: "Your tokens and profit"},
   {command: "wallet", description: "Your trading wallet"},
@@ -169,7 +170,9 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
   const me = String(id);
   const text: string = (m.text ?? "").trim();
   const deep = c?.cmd === "start" ? /^b_(0x[0-9a-fA-F]{40})$/.exec(c.args[0] ?? "")?.[1] : undefined;
-  if (c && !COMMANDS.has(c.cmd) && !deep) {
+  // A plain /start opens trading; links with something behind /start (group setup, verify) go where they always went.
+  const home = c?.cmd === "start" && !c.args.length;
+  if (c && !COMMANDS.has(c.cmd) && !deep && !home) {
     await clearPending(d.db, id); // another command: forget what trading was asking for
     return false;
   }
@@ -355,6 +358,9 @@ async function guarded(d: Deps, me: string, f: () => Promise<unknown>): Promise<
 
 /** Every minute: finishes trades whose first run was cut off. Never sends a new trade. */
 export async function tradeCron(d: Deps): Promise<void> {
+  // Says why trading is off, without anything about the secret itself.
+  const status = tradeOn(d.env) ? "on" : d.env.WALLET_SECRET ? "off: WALLET_SECRET is shorter than 32 characters" : "off: no WALLET_SECRET";
+  if ((await getMeta(d.db, "trade:status"))?.value !== status) await setMeta(d.db, "trade:status", status);
   if (!tradeOn(d.env)) return;
   await ensureTradeTables(d.db);
   const mark = PRIVATE_COMMANDS.map((c) => c.command).join(",");

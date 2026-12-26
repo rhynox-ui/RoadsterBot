@@ -79,7 +79,7 @@ reply to a message), list them with `/filters` and remove them with `/stopfilter
 
 **Trading** (private chat only, off until the `WALLET_SECRET` secret is set)
 
-- `/trade`, or just paste a token address: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
+- `/start` opens trading. `/trade`, or just paste a token address: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
   and buttons for amount, slippage, **BUY / SELL**, chart and PnL. Also `/positions`, `/wallet`, `/withdraw`.
 - memeko's curve before graduation; after it, the best price of ArcherSwap (both routers), IceCreamSwap, ShadowSwap, OpenEx,
   LFGSwap and SushiSwap v2. Not included: v3-style pools (SushiSwap v3, IceCreamSwap v3, COREx, Molten).
