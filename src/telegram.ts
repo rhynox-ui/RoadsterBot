@@ -17,14 +17,13 @@ export class Telegram {
   /** Told about every message the bot posts, so a running raid knows something is below its card (raid.ts). */
   onSent?: (chatId: string, messageId: number) => Promise<unknown>;
 
-  async call<T = unknown>(method: string, body: Record<string, unknown>): Promise<TgResult<T>> {
+  async call<T = unknown>(method: string, body: Record<string, unknown> | FormData): Promise<TgResult<T>> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let res: TgResult<T>;
       try {
         const r = await this.f(`https://api.telegram.org/bot${this.token}/${method}`, {
           method: "POST",
-          headers: {"content-type": "application/json"},
-          body: JSON.stringify(body),
+          ...(body instanceof FormData ? {body} : {headers: {"content-type": "application/json"}, body: JSON.stringify(body)}),
         });
         res = (await r.json()) as TgResult<T>;
       } catch (e) {
@@ -37,7 +36,7 @@ export class Telegram {
         continue;
       }
       const id = method.startsWith("send") && res.ok ? (res.result as {message_id?: number} | undefined)?.message_id : undefined;
-      if (id && this.onSent) await this.onSent(String(body.chat_id), id).catch(() => undefined);
+      if (id && this.onSent) await this.onSent(String(body instanceof FormData ? body.get("chat_id") : body.chat_id), id).catch(() => undefined);
       return res;
     }
     return {ok: false, description: "retry failed"};

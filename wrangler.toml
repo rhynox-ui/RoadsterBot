@@ -27,3 +27,5 @@ MEMEKO_SITE = "https://www.memeko.fun"
 #   npx wrangler secret put TELEGRAM_BOT_TOKEN        # from @BotFather
 #   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # any long random text
 #   npx wrangler secret put CORE_RPC_URL              # optional: your own Core RPC (the free public one is used without it)
+#   npx wrangler secret put WALLET_SECRET             # turns trading on: 32+ random characters. Keep a copy, never change it
+#   npx wrangler secret put COINGECKO_API             # optional: CoinGecko key for more token info and logos

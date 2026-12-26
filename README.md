@@ -77,6 +77,18 @@ reply to a message), list them with `/filters` and remove them with `/stopfilter
 **Game leaderboard** (anyone can ask): `/leaderboard` shows the Roadster game's top drivers with buttons for free mode and tournaments,
 `/leaderboard tournament` opens the tournaments, `/leaderboard name` shows one driver. It reads the website's public numbers.
 
+**Trading** (private chat only, off until the `WALLET_SECRET` secret is set)
+
+- `/trade`, or just paste a token address: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
+  and buttons for amount, slippage, **BUY / SELL**, chart and PnL. Also `/positions`, `/wallet`, `/withdraw`.
+- memeko's curve before graduation; after it, the best price of ArcherSwap (both routers), IceCreamSwap, ShadowSwap, OpenEx,
+  LFGSwap and SushiSwap v2. Not included: v3-style pools (SushiSwap v3, IceCreamSwap v3, COREx, Molten).
+- Each person gets one wallet. Its key is saved encrypted (AES-256-GCM) and can be exported. The bot never asks for a key.
+- Bot fee: 1% of each buy and sell, at most $60, to the project wallet. `TRADE_FEE_BPS` changes it (100 = 1%, 0 = none).
+- One tap is at most one transaction. A trade that was cut off is finished by the every-minute job, never sent again.
+- Trading has its own code (`src/trade`), tables and buttons. If it is off or fails, alerts, raids and protection keep running.
+- Logos: memeko or the Roadster site, else CoinGecko / GeckoTerminal, else an icon made from the address.
+
 Each alert shows: $ value (and the coin paid), tokens, buyer (CoreScan link) and size (Shrimp → Whale), price, market cap,
 holders, bonding % or the DEX, the TX link, the CA, and the buttons **Buy**, **Chart** and **Copy CA**.
 
@@ -86,6 +98,8 @@ holders, bonding % or the DEX, the TX link, the CA, and the buttons **Buy**, **C
    Cloudflare creates the D1 database; the bot creates its tables itself.
 2. Worker → Settings → Variables and Secrets → add, as **Secret**: `TELEGRAM_BOT_TOKEN` (from @BotFather) and
    `TELEGRAM_WEBHOOK_SECRET` (any long random text). Optional: `CORE_RPC_URL`, your own Core RPC.
+   For trading: `WALLET_SECRET`, a long random text (32+ characters). It locks every trading wallet: keep a safe copy and
+   **never change it**, or the wallets can't be opened. Optional: `COINGECKO_API`, for more token info and logos.
 3. Open `https://<worker-address>/setup` once. You should see "Buy bot connected to Telegram ✅".
 
 Secrets are never written in this repository. Never paste them in a chat.

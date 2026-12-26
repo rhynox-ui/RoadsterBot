@@ -13,6 +13,8 @@ import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, m
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
+import {onTradeMessage, onTradeTap, tradeOn} from "./trade";
+import {clearPending} from "./trade/store";
 
 export interface Deps {
   env: Env;
@@ -84,7 +86,11 @@ async function getSession(d: Deps, userId: number): Promise<Session | null> {
   if (!row || (d.now ?? Date.now()) - row.ts > SESSION_MS) return null;
   return JSON.parse(row.value) as Session;
 }
-const setSession = (d: Deps, userId: number, s: Session) => setMeta(d.db, `sess:${userId}`, JSON.stringify(s), d.now ?? Date.now());
+async function setSession(d: Deps, userId: number, s: Session) {
+  // Group setup asks for something now, so trading stops waiting for an answer.
+  await clearPending(d.db, userId);
+  await setMeta(d.db, `sess:${userId}`, JSON.stringify(s), d.now ?? Date.now());
+}
 
 async function chatTitle(d: Deps, chatId: string): Promise<string> {
   const row = await d.db.prepare("SELECT title FROM chats WHERE chat_id = ?").bind(chatId).first<{title: string}>();
@@ -331,8 +337,9 @@ export function welcomeText(): string {
   ].join("\n");
 }
 
-export function welcomeButtons(bot: string) {
+export function welcomeButtons(bot: string, trading = false) {
   const rows: {text: string; url?: string; callback_data?: string}[][] = [];
+  if (trading) rows.push([{text: "💰 Trade Core tokens", callback_data: "t:menu"}]);
   if (bot) {
     rows.push([
       {text: "➕ Add to Group", url: `https://t.me/${bot}?startgroup=true`},
@@ -829,6 +836,19 @@ async function showSettings(d: Deps, to: string, w: Watch, editMessageId?: numbe
   await d.tg.send(to, text, {reply_markup: markup});
 }
 
+/** Adds buy alerts for a token to the group or channel being set up. */
+async function addFromPrivate(d: Deps, userId: number, chat: string, text: string) {
+  const me = String(userId);
+  const r = await addWatch(d, chat, text);
+  if ("error" in r) {
+    await d.tg.send(me, r.error);
+    return;
+  }
+  await setSession(d, userId, {chat, step: null, wid: r.watch.id});
+  await d.tg.send(me, `${addedText(r.watch, r.pools, r.memeko)}\n\nSet it up with the buttons below.`, {reply_markup: settingsKeyboard(r.watch)});
+  await d.tg.send(chat, `✅ Buy alerts for ${nameOf(r.watch)} are on.`);
+}
+
 async function onPrivate(d: Deps, m: Msg) {
   const userId: number = m.from?.id;
   if (!userId) return;
@@ -839,12 +859,14 @@ async function onPrivate(d: Deps, m: Msg) {
   }
   const text: string = (m.text ?? "").trim();
   const c = parseCommand(text);
+  const s = await getSession(d, userId);
+  if (await onTradeMessage(d, m, c, s ? (s.step === "ca" ? "waiting" : "open") : null)) return;
   if (c?.cmd === "start" || c?.cmd === "add" || c?.cmd === "settings") {
     const verify = c.cmd === "start" ? parseVerifyStart(c.args[0]) : null;
     if (verify) return startVerify({db: d.db, tg: d.tg, now: d.now}, userId, verify);
     const p = parseStart(c.args[0]);
     if (p) return openChat(d, userId, p.chat, p.kind);
-    await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d))});
+    await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d), tradeOn(d.env))});
     await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
     return;
   }
@@ -858,7 +880,6 @@ async function onPrivate(d: Deps, m: Msg) {
     await d.tg.send(me, g.text, {reply_markup: g.markup});
     return;
   }
-  const s = await getSession(d, userId);
   if (!s) {
     await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
     return;
@@ -869,15 +890,7 @@ async function onPrivate(d: Deps, m: Msg) {
     return;
   }
   if (s.step === "ca" || !s.step) {
-    if (!text) return;
-    const r = await addWatch(d, s.chat, text);
-    if ("error" in r) {
-      await d.tg.send(me, r.error);
-      return;
-    }
-    await setSession(d, userId, {chat: s.chat, step: null, wid: r.watch.id});
-    await d.tg.send(me, `${addedText(r.watch, r.pools, r.memeko)}\n\nSet it up with the buttons below.`, {reply_markup: settingsKeyboard(r.watch)});
-    await d.tg.send(s.chat, `✅ Buy alerts for ${nameOf(r.watch)} are on.`);
+    if (text) await addFromPrivate(d, userId, s.chat, text);
     return;
   }
   const w = await d.db.prepare("SELECT * FROM watches WHERE id = ? AND chat_id = ?").bind(s.wid ?? -1, s.chat).first<Watch>();
@@ -914,6 +927,15 @@ async function onCallback(d: Deps, q: any) {
   const msgId: number | undefined = q.message?.message_id;
   const answer = (text?: string) => d.tg.call("answerCallbackQuery", {callback_query_id: q.id, ...(text ? {text} : {})});
 
+  if (data.startsWith("t:")) return onTradeTap(d, q, () => d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard}));
+  const ta = /^ta:(0x[0-9a-f]{40})$/.exec(data);
+  if (ta) {
+    const s = await getSession(d, userId);
+    if (!s) return void (await answer("Pick the group again first: /add"));
+    if (!(await isAdmin(d, s.chat, userId))) return void (await answer("Only admins of that chat can do this."));
+    await answer();
+    return addFromPrivate(d, userId, s.chat, ta[1]);
+  }
   // The guide: pages open in the same message, in groups and in private.
   const hm = /^h:([a-z]+)$/.exec(data);
   if (hm) {

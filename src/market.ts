@@ -144,13 +144,18 @@ export interface MemekoToken {
   target: bigint;
   vault: string;
   graduated: boolean;
+  /** Most tokens one buy may take. */
+  maxBuy: bigint;
+  /** The token's own tax in hundredths of a percent. It stays after graduation. */
+  buyTax: number;
+  sellTax: number;
 }
 
 /** The token's memeko curve, straight from the contract. Null when it isn't a memeko token. */
 export async function memekoCurve(env: Env, client: PublicClient, address: string): Promise<MemekoToken | null> {
   const r = await client.readContract({address: env.CURVE as `0x${string}`, abi: curveViewAbi, functionName: "curves", args: [address as `0x${string}`]});
   if (r[1] === 0n) return null;
-  return {address: lc(address), virtualEth: r[0], virtualToken: r[1], target: r[5], vault: lc(r[14]), graduated: r[12]};
+  return {address: lc(address), virtualEth: r[0], virtualToken: r[1], target: r[5], vault: lc(r[14]), graduated: r[12], maxBuy: r[6], buyTax: Number(r[7]), sellTax: Number(r[8])};
 }
 
 /** memeko tokens by ticker, from the launches read off the chain. */

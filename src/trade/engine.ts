@@ -1,0 +1,393 @@
+// Buying, selling and sending with a person's own bot wallet. A trade is only made when that person taps a button.
+// Routes: memeko's curve before graduation, then the best price from the Core exchanges below.
+import {encodeFunctionData, keccak256, parseAbi, type PublicClient} from "viem";
+import {privateKeyToAccount} from "viem/accounts";
+import {CHAIN_ID, TOPIC, USDC, USDT, WCORE} from "../chain";
+import {releaseLock, takeLock} from "../db";
+import type {Env} from "../env";
+import {coreUsd, memekoCurve} from "../market";
+import {TradeError, walletKey, type Trade, type TradeUser} from "./store";
+
+type Hex = `0x${string}`;
+export const BPS = 10_000n;
+/** CORE that stays in the wallet on a buy, for network fees. */
+export const GAS_RESERVE = 10n ** 17n;
+/** The bot fee goes here (the Roadster dev wallet). */
+export const FEE_WALLET = "0xf07becc2401a646fff10d10b969ef18b03582e88";
+const FEE_CAP_USD = 60;
+/** A trade without an answer from the chain after this long is over. */
+export const LOST_MS = 5 * 60_000;
+
+/** ShadowSwap uses its own wrapped CORE. */
+const SHADOW_WCORE = "0x191e94fa59739e188dce837f7f6978d84727ad01";
+/** Core exchanges (Uniswap v2 style). Each was checked on the chain: a practice swap gives exactly the quoted amount. */
+export const ROUTERS: readonly {address: Hex; name: string; wcore: Hex}[] = [
+  {address: "0xf4579cd34c84ed8f10c11fd4a6ed51f4ac016b25", name: "ArcherSwap", wcore: WCORE},
+  {address: "0x74f56a7560ef0c72cf6d677e3f5f51c2d579ff15", name: "ArcherSwap", wcore: WCORE},
+  {address: "0xbb5e1777a331ed93e07cf043363e48d320eb96c4", name: "IceCreamSwap", wcore: WCORE},
+  {address: "0xcced48e6fe655e5f28e8c4e56514276ba8b34c09", name: "ShadowSwap", wcore: SHADOW_WCORE},
+  {address: "0xc885c4a8b112b8a165338566421c685024ec44f9", name: "OpenEx", wcore: WCORE},
+  {address: "0x42a0f91973536f85b06b310fa9c70215784f35a1", name: "LFGSwap", wcore: WCORE},
+  {address: "0x9b3336186a38e1b6c21955d112dbb0343ee061ee", name: "SushiSwap", wcore: WCORE},
+];
+
+export const curveTradeAbi = parseAbi([
+  "function buy(address token, uint256 minTokensOut) payable",
+  "function sell(address token, uint256 tokensIn, uint256 minCoreOut)",
+  "function previewBuy(address token, uint256 coreIn) view returns (uint256 out, uint256 fee, uint256 tax, uint256 buyback, uint256 burned)",
+  "function previewSell(address token, uint256 tokensIn) view returns (uint256 out, uint256 fee, uint256 tax)",
+]);
+export const routerAbi = parseAbi([
+  "function getAmountsOut(uint256 amountIn, address[] path) view returns (uint256[] amounts)",
+  "function swapExactETHForTokensSupportingFeeOnTransferTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable",
+  "function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline)",
+]);
+export const tokenAbi = parseAbi([
+  "function approve(address spender, uint256 amount) returns (bool)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function balanceOf(address owner) view returns (uint256)",
+]);
+
+export interface TradeDeps {
+  env: Env;
+  db: D1Database;
+  client: PublicClient;
+  now?: number;
+}
+
+export interface Quote {
+  venue: "curve" | "dex";
+  name: string;
+  /** Contract to call; for a sell it is also the one that may take the tokens. */
+  to: Hex;
+  path: Hex[];
+  out: bigint;
+  /** How much worse than the current price this size is, 0–1. */
+  impact: number;
+  /** memeko lets one buy take at most this many tokens. */
+  max?: bigint;
+  /** The token's own tax in hundredths of a percent, already taken off `out`. */
+  tax: number;
+}
+
+const impactOf = (out: bigint, tiny: bigint, parts: bigint) => (tiny > 0n ? Math.max(0, 1 - Number(out) / Number(tiny * parts)) : 0);
+
+/** The best price for this size, or null when the token has no market. */
+export async function quote(d: Pick<TradeDeps, "env" | "client">, side: "buy" | "sell", token: string, amountIn: bigint): Promise<Quote | null> {
+  if (amountIn <= 0n) return null;
+  const t = token.toLowerCase() as Hex;
+  // Smaller parts show the price before this trade moves it.
+  const parts = amountIn > 10n ** 9n ? 1000n : 1n;
+  const curve = await memekoCurve(d.env, d.client, t);
+  const tax = curve ? (side === "buy" ? curve.buyTax : curve.sellTax) : 0;
+  if (curve && !curve.graduated) {
+    const to = d.env.CURVE as Hex;
+    const ask = (n: bigint) =>
+      side === "buy"
+        ? d.client.readContract({address: to, abi: curveTradeAbi, functionName: "previewBuy", args: [t, n]})
+        : d.client.readContract({address: to, abi: curveTradeAbi, functionName: "previewSell", args: [t, n]});
+    const [full, tiny] = await Promise.all([ask(amountIn), ask(amountIn / parts)]);
+    if (full[0] <= 0n) return null;
+    return {venue: "curve", name: "memeko curve", to, path: [], tax, out: full[0], impact: impactOf(full[0], tiny[0], parts), ...(side === "buy" && curve.maxBuy > 0n ? {max: curve.maxBuy} : {})};
+  }
+  const asks = ROUTERS.flatMap((r) =>
+    [[r.wcore, t], [r.wcore, USDT, t], [r.wcore, USDC, t]]
+      .filter((p) => new Set(p).size === p.length)
+      .map((p) => ({r, path: (side === "buy" ? p : [...p].reverse()) as Hex[]})),
+  );
+  const res = await d.client.multicall({
+    contracts: asks.flatMap(({r, path}) => [amountIn, amountIn / parts].map((n) => ({address: r.address, abi: routerAbi, functionName: "getAmountsOut" as const, args: [n, path] as const}))),
+    allowFailure: true,
+  });
+  let best: Quote | null = null;
+  let top = 0n;
+  asks.forEach(({r, path}, i) => {
+    const [full, tiny] = [res[i * 2], res[i * 2 + 1]].map((x) => (x.status === "success" ? ((x.result as readonly bigint[]).at(-1) ?? 0n) : 0n));
+    if (full > top) {
+      top = full;
+      best = {venue: "dex", name: r.name, to: r.address, path, tax, out: (full * BigInt(10_000 - tax)) / BPS, impact: impactOf(full, tiny, parts)};
+    }
+  });
+  return best;
+}
+
+/** Fee in hundredths of a percent: 100 = 1%. Never above 5%. */
+export function feeBps(env: Env): bigint {
+  const v = env.TRADE_FEE_BPS?.trim() ? Number(env.TRADE_FEE_BPS) : 100;
+  return BigInt(Number.isFinite(v) ? Math.min(500, Math.max(0, Math.floor(v))) : 100);
+}
+
+export async function feeOn(d: TradeDeps, core: bigint): Promise<bigint> {
+  const fee = (core * feeBps(d.env)) / BPS;
+  const usd = fee > 0n ? await coreUsd(d.db, d.client).catch(() => null) : null;
+  if (!usd) return fee;
+  const cap = BigInt(Math.floor((FEE_CAP_USD / usd) * 1e6)) * 10n ** 12n;
+  return fee > cap ? cap : fee;
+}
+
+/** What went wrong, in plain words. */
+export function plainError(e: unknown): string {
+  if (e instanceof TradeError) return e.message;
+  const err = e as {walk?: (f: (x: any) => boolean) => any; details?: string; shortMessage?: string; message?: string};
+  const data = String(err?.walk?.((x) => typeof x?.data === "string")?.data ?? "");
+  const text = `${err?.details ?? ""} ${err?.shortMessage ?? ""} ${err?.message ?? ""}`;
+  if (data.startsWith("0x62133983")) return "That is more than memeko allows in one buy. Pick a smaller amount.";
+  if (/insufficient funds|exceeds the balance|insufficient balance/i.test(text)) return "Not enough CORE for this and the network fee.";
+  if (/revert|INSUFFICIENT_OUTPUT|slippage/i.test(text)) return "The price moved, or this token takes a tax. Tap Refresh, or pick a higher slippage, and try again.";
+  return "The Core network didn't answer. Nothing was spent. Please try again.";
+}
+
+const lockName = (user: string) => `trade:${user}`;
+/** One trade at a time per person. */
+export async function withLock<T>(db: D1Database, user: string, run: () => Promise<T>, busy: () => T | Promise<T>): Promise<T> {
+  if (!(await takeLock(db, lockName(user), 90_000))) return busy();
+  try {
+    return await run();
+  } finally {
+    await releaseLock(db, lockName(user)).catch(() => undefined);
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function gasPriceNow(client: PublicClient) {
+  return ((await client.getGasPrice()) * 11n) / 10n;
+}
+
+/** Signs first and gives the hash before anything is sent, so a trade is always on record. */
+async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1): Promise<{raw: Hex; hash: Hex; nonce: number}> {
+  const account = privateKeyToAccount(walletKey(d.env, u));
+  let gas = 0n;
+  for (let i = 1; ; i++) {
+    try {
+      gas = await d.client.estimateGas({account: u.address, to: tx.to, data: tx.data, value: tx.value ?? 0n});
+      break;
+    } catch (e) {
+      // Right after an approval some Core nodes are a block behind.
+      if (i >= tries) throw e;
+      await sleep(1500);
+    }
+  }
+  const [count, gasPrice] = await Promise.all([d.client.getTransactionCount({address: u.address, blockTag: "pending"}), gasPriceNow(d.client)]);
+  const nonce = Math.max(count, minNonce);
+  const raw = await account.signTransaction({type: "legacy", chainId: CHAIN_ID, nonce, gasPrice, gas: tx.data ? (gas * 13n) / 10n : gas, to: tx.to, data: tx.data, value: tx.value ?? 0n});
+  return {raw, hash: keccak256(raw), nonce};
+}
+
+/** False only when the network surely refused it. */
+async function broadcast(client: PublicClient, raw: Hex): Promise<boolean> {
+  try {
+    await client.sendRawTransaction({serializedTransaction: raw});
+    return true;
+  } catch (e) {
+    const text = `${(e as {details?: string}).details ?? ""} ${(e as Error).message}`;
+    if (/insufficient funds|nonce too low|underpriced|intrinsic gas|invalid sender/i.test(text)) return false;
+    return true; // no clear answer: it may be on its way, so the chain decides
+  }
+}
+
+async function receipt(client: PublicClient, hash: Hex, ms: number) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const r = await client.getTransactionReceipt({hash}).catch(() => null);
+    if (r || Date.now() >= end) return r;
+    await sleep(1000);
+  }
+}
+
+export const balances = async (client: PublicClient, address: Hex, token?: string) => {
+  const [core, tokens] = await Promise.all([
+    client.getBalance({address}),
+    token ? client.readContract({address: token as Hex, abi: tokenAbi, functionName: "balanceOf", args: [address]}) : 0n,
+  ]);
+  return {core, tokens};
+};
+
+const minOut = (out: bigint, slippage: number) => (out * (BPS - BigInt(slippage))) / BPS;
+
+/** Puts a trade on record before it is sent. */
+async function record(d: TradeDeps, req: string, u: TradeUser, t: Pick<Trade, "side" | "token" | "symbol" | "decimals" | "route" | "core" | "tokens" | "fee">, tx: {hash: Hex; nonce: number}, messageId: number | null): Promise<Trade> {
+  const r = await d.db
+    .prepare("UPDATE trades SET side = ?, token = ?, symbol = ?, decimals = ?, route = ?, core = ?, tokens = ?, fee = ?, status = 'sent', hash = ?, nonce = ?, message_id = ? WHERE req = ? AND status = 'new'")
+    .bind(t.side, t.token.toLowerCase(), t.symbol, t.decimals, t.route, t.core, t.tokens, t.fee, tx.hash, tx.nonce, messageId, req)
+    .run();
+  if (!(r.meta?.changes ?? 0)) throw new TradeError("This took too long. Nothing was traded. Please try again.");
+  return (await d.db.prepare("SELECT * FROM trades WHERE req = ?").bind(req).first<Trade>())!;
+}
+
+/** Marks a tap as taken. Telegram can deliver the same tap twice; only the first one counts. */
+export async function claimTap(d: TradeDeps, req: string, user: string, side: Trade["side"]): Promise<boolean> {
+  const r = await d.db.prepare("INSERT OR IGNORE INTO trades (req, user_id, side, created_at) VALUES (?, ?, ?, ?)").bind(req, user, side, d.now ?? Date.now()).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+export const openTrade = (db: D1Database, user: string) => db.prepare("SELECT * FROM trades WHERE user_id = ? AND status = 'sent' LIMIT 1").bind(user).first<Trade>();
+
+export interface Order {
+  req: string;
+  side: "buy" | "sell";
+  token: string;
+  symbol: string;
+  decimals: number;
+  /** CORE to spend in all (buy) or tokens to sell. */
+  amount: bigint;
+  slippage: number;
+  messageId: number | null;
+}
+
+/** Sends a buy or sell. The result comes from settle(), which reads what the chain says really happened. */
+export async function trade(d: TradeDeps, u: TradeUser, o: Order): Promise<Trade> {
+  if (o.amount <= 0n) throw new TradeError("Pick an amount first.");
+  const token = o.token.toLowerCase() as Hex;
+  const have = await balances(d.client, u.address, token);
+  const deadline = BigInt(Math.floor((d.now ?? Date.now()) / 1000) + 300);
+  let nonce = 0;
+  let tries = 1;
+  let tx: {to: Hex; data: Hex; value?: bigint};
+  let row: Parameters<typeof record>[3];
+  if (o.side === "buy") {
+    if (have.core < o.amount + GAS_RESERVE) throw new TradeError("Not enough CORE in your wallet. Leave about 0.1 CORE for network fees.");
+    const fee = await feeOn(d, o.amount);
+    const value = o.amount - fee;
+    const q = await quote(d, "buy", token, value);
+    if (!q) throw new TradeError("I found no market for this token on Core.");
+    if (q.max && q.out > q.max) throw new TradeError("That is more than memeko allows in one buy. Pick a smaller amount.");
+    const min = minOut(q.out, o.slippage);
+    tx = {
+      to: q.to,
+      value,
+      data:
+        q.venue === "curve"
+          ? encodeFunctionData({abi: curveTradeAbi, functionName: "buy", args: [token, min]})
+          : encodeFunctionData({abi: routerAbi, functionName: "swapExactETHForTokensSupportingFeeOnTransferTokens", args: [min, q.path, u.address, deadline]}),
+    };
+    row = {side: "buy", token, symbol: o.symbol, decimals: o.decimals, route: q.name, core: String(value), tokens: "0", fee: String(fee)};
+  } else {
+    if (have.tokens < o.amount) throw new TradeError("You don't hold that many tokens.");
+    const q = await quote(d, "sell", token, o.amount);
+    if (!q) throw new TradeError("I found no market for this token on Core.");
+    const allowed = await d.client.readContract({address: token, abi: tokenAbi, functionName: "allowance", args: [u.address, q.to]});
+    if (allowed < o.amount) {
+      // Only this amount, never "unlimited".
+      const a = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "approve", args: [q.to, o.amount]})});
+      if (!(await broadcast(d.client, a.raw))) throw new TradeError("Not enough CORE for the network fee. Add about 0.1 CORE.");
+      const r = await receipt(d.client, a.hash, 15_000);
+      if (r?.status !== "success") throw new TradeError("The approval didn't go through in time. Nothing was sold. Please try again.");
+      nonce = a.nonce + 1;
+      tries = 5;
+    }
+    const min = minOut(q.out, o.slippage);
+    tx = {
+      to: q.to,
+      data:
+        q.venue === "curve"
+          ? encodeFunctionData({abi: curveTradeAbi, functionName: "sell", args: [token, o.amount, min]})
+          : encodeFunctionData({abi: routerAbi, functionName: "swapExactTokensForETHSupportingFeeOnTransferTokens", args: [o.amount, min, q.path, u.address, deadline]}),
+    };
+    row = {side: "sell", token, symbol: o.symbol, decimals: o.decimals, route: q.name, core: "0", tokens: String(o.amount), fee: "0"};
+  }
+  const signed = await sign(d, u, tx, nonce, tries);
+  const t = await record(d, o.req, u, row, signed, o.messageId);
+  if (!(await broadcast(d.client, signed.raw))) {
+    await fail(d.db, t.id);
+    throw new TradeError("The network refused this trade. Nothing was traded. Please try again.");
+  }
+  return t;
+}
+
+/** CORE that can be sent out, after the network fee. */
+export async function maxSend(d: TradeDeps, u: TradeUser): Promise<bigint> {
+  const [core, price] = await Promise.all([d.client.getBalance({address: u.address}), gasPriceNow(d.client)]);
+  const left = core - price * 60_000n;
+  return left > 0n ? left : 0n;
+}
+
+export async function withdraw(d: TradeDeps, u: TradeUser, o: {req: string; to: string; amount: bigint; messageId: number | null}): Promise<Trade> {
+  if (o.amount <= 0n || o.amount > (await maxSend(d, u))) throw new TradeError("Not enough CORE for this and the network fee.");
+  const signed = await sign(d, u, {to: o.to as Hex, value: o.amount});
+  const t = await record(d, o.req, u, {side: "withdraw", token: "", symbol: "CORE", decimals: 18, route: o.to, core: String(o.amount), tokens: "0", fee: "0"}, signed, o.messageId);
+  if (!(await broadcast(d.client, signed.raw))) {
+    await fail(d.db, t.id);
+    throw new TradeError("The network refused this. Nothing was sent. Please try again.");
+  }
+  return t;
+}
+
+const fail = async (db: D1Database, id: number) => ((await db.prepare("UPDATE trades SET status = 'failed' WHERE id = ? AND status = 'sent'").bind(id).run()).meta?.changes ?? 0) > 0;
+
+/** WCORE unwrapped to CORE: Withdrawal(address,uint256). */
+const UNWRAP = "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65";
+type Log = {address: string; topics: readonly string[]; data: string};
+const word = (data: string, i: number) => BigInt(`0x${data.slice(2 + i * 64, 2 + (i + 1) * 64) || "0"}`);
+const is = (topic: string | undefined, address: string) => topic?.slice(26).toLowerCase() === address.slice(2).toLowerCase();
+
+/** What the trade really gave, read from its own receipt. */
+export function readResult(t: Pick<Trade, "side" | "token" | "core">, wallet: string, curve: string, logs: readonly Log[]): {tokens: bigint; core: bigint} {
+  let tokens = 0n;
+  let core = 0n;
+  let fromCurve: bigint | null = null;
+  for (const l of logs) {
+    const a = l.address.toLowerCase();
+    if (a === t.token && l.topics[0] === TOPIC.transfer) {
+      if (is(l.topics[2], wallet)) tokens += word(l.data, 0);
+      if (is(l.topics[1], wallet)) tokens -= word(l.data, 0);
+    }
+    if (a === curve.toLowerCase() && is(l.topics[2], wallet)) {
+      if (l.topics[0] === TOPIC.bought) fromCurve = word(l.data, 0);
+      if (l.topics[0] === TOPIC.sold) fromCurve = word(l.data, 1);
+    }
+    if ((a === WCORE || a === SHADOW_WCORE) && l.topics[0] === UNWRAP) core += word(l.data, 0);
+  }
+  if (t.side === "buy") return {tokens: tokens > 0n ? tokens : 0n, core: fromCurve ?? BigInt(t.core)};
+  return {tokens: tokens < 0n ? -tokens : 0n, core: fromCurve ?? core};
+}
+
+export type Outcome = "done" | "failed" | "waiting";
+
+/**
+ * Finishes a trade from what the chain says. Safe to run many times and from two places at once: only the run that
+ * moves it from "sent" to "done" writes the numbers, and the fee is tried once, never twice.
+ */
+export async function settle(d: TradeDeps, t: Trade, waitMs: number): Promise<{state: Outcome; mine: boolean; trade: Trade}> {
+  const again = async (state: Outcome, mine: boolean) => ({state, mine, trade: (await d.db.prepare("SELECT * FROM trades WHERE id = ?").bind(t.id).first<Trade>()) ?? t});
+  const r = await receipt(d.client, t.hash!, waitMs);
+  if (!r) {
+    if ((d.now ?? Date.now()) - t.created_at < LOST_MS) return again("waiting", false);
+    return again("failed", await fail(d.db, t.id));
+  }
+  if (r.status !== "success") return again("failed", await fail(d.db, t.id));
+  if (t.side === "withdraw") {
+    const u = await d.db.prepare("UPDATE trades SET status = 'done' WHERE id = ? AND status = 'sent'").bind(t.id).run();
+    return again("done", (u.meta?.changes ?? 0) > 0);
+  }
+  const user = (await d.db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(t.user_id).first<TradeUser>())!;
+  const got = readResult(t, user.address, d.env.CURVE, r.logs as unknown as Log[]);
+  let fee: bigint;
+  let core: bigint;
+  if (t.side === "buy") {
+    // When the curve took less than offered (the last buy before graduation), the fee is smaller too.
+    const offered = BigInt(t.core);
+    fee = got.core < offered && offered > 0n ? (BigInt(t.fee) * got.core) / offered : BigInt(t.fee);
+    core = got.core + fee;
+  } else {
+    core = got.core;
+    fee = await feeOn(d, core);
+  }
+  const u = await d.db
+    .prepare("UPDATE trades SET status = 'done', core = ?, tokens = ?, fee = ?, fee_state = ? WHERE id = ? AND status = 'sent'")
+    .bind(String(core), String(got.tokens), String(fee), fee > 0n ? "due" : "", t.id)
+    .run();
+  return again("done", (u.meta?.changes ?? 0) > 0);
+}
+
+/** Pays the bot fee of a finished trade. Marked before sending, so it can't be taken twice. */
+export async function payFee(d: TradeDeps, t: Trade): Promise<void> {
+  const fee = BigInt(t.fee);
+  if (t.status !== "done" || t.fee_state !== "due" || fee <= 0n) return;
+  const c = await d.db.prepare("UPDATE trades SET fee_state = 'sent' WHERE id = ? AND fee_state = 'due'").bind(t.id).run();
+  if (!(c.meta?.changes ?? 0)) return;
+  const user = (await d.db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(t.user_id).first<TradeUser>())!;
+  const s = await sign(d, user, {to: FEE_WALLET, value: fee}, (t.nonce ?? -1) + 1, 3);
+  await broadcast(d.client, s.raw);
+  await receipt(d.client, s.hash, 8_000);
+}

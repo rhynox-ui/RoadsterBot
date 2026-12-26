@@ -49,7 +49,7 @@ export function fakeTelegram(opts: {admins?: number[]; fail?: (m: string, b: any
   const calls: Sent[] = [];
   const f = (async (url: string, init: any) => {
     const method = String(url).split("/").pop()!;
-    const body = JSON.parse(init.body);
+    const body = init.body instanceof FormData ? Object.fromEntries(init.body as never) : JSON.parse(init.body);
     calls.push({method, body});
     const failed = opts.fail?.(method, body);
     if (failed) return new Response(JSON.stringify(failed));
@@ -58,7 +58,7 @@ export function fakeTelegram(opts: {admins?: number[]; fail?: (m: string, b: any
     if (method === "getChatMember") result = {status: (opts.admins ?? []).includes(body.user_id) ? "administrator" : "member"};
     if (method === "getChat") result = {id: body.chat_id, title: "Roadster", type: "supergroup", permissions: {can_send_messages: true, can_send_photos: true}};
     if (method === "getChatAdministrators") result = (opts.admins ?? []).map((id) => ({user: {id}, status: "administrator"}));
-    if (method.startsWith("send")) result = {message_id: calls.length + 100};
+    if (method.startsWith("send")) result = {message_id: calls.length + 100, ...(method === "sendPhoto" ? {photo: [{file_id: `photo${calls.length}`}]} : {})};
     return new Response(JSON.stringify({ok: true, result}));
   }) as unknown as typeof fetch;
   return {tg: new Telegram("test", f), calls};

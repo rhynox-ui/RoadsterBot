@@ -1,0 +1,190 @@
+// Trading data: one wallet per person, and every trade. Balances always come from the chain; cost and profit are
+// worked out from the trades, so a trade can never be counted twice.
+import {generatePrivateKey, privateKeyToAccount} from "viem/accounts";
+import {getMeta, setMeta} from "../db";
+import type {Env} from "../env";
+import {decryptKey, encryptKey} from "./crypto";
+
+/** Kept equal to migrations/0006 by a test. */
+export const TRADE_TABLES = `
+CREATE TABLE IF NOT EXISTS trade_users (
+  user_id TEXT PRIMARY KEY,
+  address TEXT NOT NULL,
+  enc TEXT NOT NULL,
+  slippage INTEGER NOT NULL DEFAULT 500,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  req TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  side TEXT NOT NULL,
+  token TEXT NOT NULL DEFAULT '',
+  symbol TEXT NOT NULL DEFAULT '',
+  decimals INTEGER NOT NULL DEFAULT 18,
+  route TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'new',
+  hash TEXT,
+  nonce INTEGER,
+  core TEXT NOT NULL DEFAULT '0',
+  tokens TEXT NOT NULL DEFAULT '0',
+  fee TEXT NOT NULL DEFAULT '0',
+  fee_state TEXT NOT NULL DEFAULT '',
+  message_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trades_user ON trades(user_id, token);
+CREATE INDEX IF NOT EXISTS trades_open ON trades(status);
+CREATE TABLE IF NOT EXISTS trade_logos (
+  token TEXT PRIMARY KEY,
+  file_id TEXT NOT NULL,
+  own INTEGER NOT NULL DEFAULT 0,
+  ts INTEGER NOT NULL
+);
+`;
+
+const ready = new WeakSet<D1Database>();
+/** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
+export async function ensureTradeTables(db: D1Database): Promise<void> {
+  if (ready.has(db)) return;
+  await db.batch(TRADE_TABLES.split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  ready.add(db);
+}
+
+export interface TradeUser {
+  user_id: string;
+  address: `0x${string}`;
+  enc: string;
+  slippage: number;
+}
+
+export interface Trade {
+  id: number;
+  user_id: string;
+  side: "buy" | "sell" | "withdraw";
+  token: string;
+  symbol: string;
+  decimals: number;
+  route: string;
+  status: "new" | "sent" | "done" | "failed";
+  hash: `0x${string}` | null;
+  nonce: number | null;
+  /** CORE paid (buy, fee included), received (sell, before the fee) or sent (withdraw), in wei. */
+  core: string;
+  tokens: string;
+  fee: string;
+  fee_state: "" | "due" | "sent";
+  message_id: number | null;
+  created_at: number;
+}
+
+/** Shown to people as it is. */
+export class TradeError extends Error {}
+
+/** Trading is on once WALLET_SECRET is set (32 characters or more). Without it the bot works exactly as before. */
+export const tradeOn = (env: Env): boolean => (env.WALLET_SECRET?.trim().length ?? 0) >= 32;
+const secretOf = (env: Env) => env.WALLET_SECRET!.trim();
+
+const CHECK_KEY = `0x${"00".repeat(32)}` as const;
+/** Stops new wallets when WALLET_SECRET is not the one the saved wallets use. */
+async function checkSecret(db: D1Database, env: Env): Promise<void> {
+  const have = await getMeta(db, "trade:check");
+  if (!have) {
+    await db.prepare("INSERT OR IGNORE INTO meta (key, value, ts) VALUES ('trade:check', ?, ?)").bind(encryptKey(secretOf(env), CHECK_KEY, "check"), Date.now()).run();
+    return checkSecret(db, env);
+  }
+  try {
+    decryptKey(secretOf(env), have.value, "check");
+  } catch {
+    console.log("trade: WALLET_SECRET is not the one the wallets were saved with");
+    throw new TradeError("Trading is paused for a moment. Your wallet and coins are safe. Please try again later.");
+  }
+}
+
+export const getUser = async (db: D1Database, id: number | string) => (await db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(String(id)).first<TradeUser>()) ?? null;
+
+/** The person's wallet, made on first use. Two taps at once still give one wallet. */
+export async function userWallet(db: D1Database, env: Env, id: number, now = Date.now()): Promise<TradeUser> {
+  const have = await getUser(db, id);
+  if (have) return have;
+  await checkSecret(db, env);
+  const key = generatePrivateKey();
+  const address = privateKeyToAccount(key).address;
+  await db.prepare("INSERT OR IGNORE INTO trade_users (user_id, address, enc, created_at) VALUES (?, ?, ?, ?)").bind(String(id), address, encryptKey(secretOf(env), key, address), now).run();
+  return (await getUser(db, id))!;
+}
+
+export function walletKey(env: Env, u: TradeUser): `0x${string}` {
+  try {
+    return decryptKey(secretOf(env), u.enc, u.address);
+  } catch {
+    throw new TradeError("Your wallet can't be opened right now. Your coins are safe on the chain. Please tell the Roadster team.");
+  }
+}
+
+/* ---------- what the person is typing next ---------- */
+
+export type Pending =
+  | {t: "ca"}
+  | {t: "amount" | "slippage"; state: string}
+  | {t: "to"}
+  | {t: "wamount"; to: string}
+  | {t: "wok"; to: string; amount: string};
+
+const PENDING_MS = 10 * 60_000;
+export const setPending = (db: D1Database, id: number, p: Pending, now = Date.now()) => setMeta(db, `tp:${id}`, JSON.stringify(p), now);
+export const clearPending = (db: D1Database, id: number) => db.prepare("DELETE FROM meta WHERE key = ?").bind(`tp:${id}`).run();
+export async function getPending(db: D1Database, id: number, now = Date.now()): Promise<Pending | null> {
+  const row = await getMeta(db, `tp:${id}`);
+  return row && now - row.ts < PENDING_MS ? (JSON.parse(row.value) as Pending) : null;
+}
+
+/* ---------- profit ---------- */
+
+export interface Position {
+  token: string;
+  symbol: string;
+  decimals: number;
+  /** Tokens bought here and not yet sold, and what they cost. */
+  tokens: bigint;
+  cost: bigint;
+  spent: bigint;
+  received: bigint;
+  realized: bigint;
+}
+
+/** Average-cost profit from the finished trades of one token, oldest first. */
+export function position(trades: Pick<Trade, "side" | "token" | "symbol" | "decimals" | "core" | "tokens" | "fee">[]): Position | null {
+  if (!trades.length) return null;
+  const p: Position = {token: trades[0].token, symbol: trades[0].symbol, decimals: trades[0].decimals, tokens: 0n, cost: 0n, spent: 0n, received: 0n, realized: 0n};
+  for (const t of trades) {
+    const core = BigInt(t.core);
+    const n = BigInt(t.tokens);
+    if (t.side === "buy") {
+      p.tokens += n;
+      p.cost += core;
+      p.spent += core;
+    } else if (t.side === "sell") {
+      const got = core - BigInt(t.fee);
+      p.received += got;
+      // Tokens that came from outside have no known cost, so they give no profit number.
+      const known = n > p.tokens ? p.tokens : n;
+      if (known > 0n) {
+        const cost = (p.cost * known) / p.tokens;
+        p.realized += (got * known) / n - cost;
+        p.tokens -= known;
+        p.cost -= cost;
+      }
+    }
+  }
+  return p;
+}
+
+export async function positionOf(db: D1Database, user: string, token: string): Promise<Position | null> {
+  return position((await db.prepare("SELECT * FROM trades WHERE user_id = ? AND token = ? AND status = 'done' ORDER BY id").bind(user, token.toLowerCase()).all<Trade>()).results ?? []);
+}
+
+/** Tokens the person traded here, newest first. */
+export async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
+  return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user).all<{token: string}>()).results ?? []).map((r) => r.token);
+}

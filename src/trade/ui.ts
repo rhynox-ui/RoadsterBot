@@ -1,0 +1,232 @@
+// Texts and buttons for trading. Every button carries the full choice (token, side, amount, slippage), so a trade does
+// exactly what its own card says, also on an older card.
+import {formatUnits} from "viem";
+import {addressUrl, txUrl} from "../chain";
+import {amount, esc, money, short} from "../format";
+import type {Info} from "./info";
+import type {Position, Trade} from "./store";
+
+export interface State {
+  token: string;
+  side: "b" | "s";
+  /** CORE to spend, or % to sell. "" = not picked yet. */
+  amt: string;
+  /** Hundredths of a percent: 500 = 5%. */
+  slip: number;
+}
+
+export const BUY_AMOUNTS = ["100", "500", "1000", "5000"];
+export const SELL_PARTS = ["25", "50", "75", "100"];
+export const SLIPS = [100, 500, 1000, 1500];
+export const MAX_SLIP = 5000;
+
+/** Telegram allows 64 characters. */
+export const pack = (op: string, s: State) => `t:${op}:${s.token.slice(2)}:${s.side}:${s.amt}:${s.slip}`;
+export function unpack(data: string): {op: string; s: State} | null {
+  const m = /^t:([a-z]):([0-9a-f]{40}):([bs]):(\d{0,7}(?:\.\d{1,6})?):(\d{1,4})$/.exec(data);
+  if (!m || m[4].length > 9 || Number(m[5]) > MAX_SLIP) return null;
+  if (m[3] === "s" && m[4] && !(Number.isInteger(Number(m[4])) && Number(m[4]) >= 1 && Number(m[4]) <= 100)) return null;
+  return {op: m[1], s: {token: `0x${m[2]}`, side: m[3] as "b" | "s", amt: m[4], slip: Number(m[5])}};
+}
+
+/** "1,500.5" → "1500.5". Null when it isn't an amount the buttons can carry. */
+export function cleanAmount(text: string): string | null {
+  const v = text.trim().replace(/,/g, "").replace(/\s*core$/i, "");
+  if (!/^\d{1,7}(\.\d{1,6})?$/.test(v) || !(Number(v) > 0)) return null;
+  const s = v.replace(/^0+(?=\d)/, "").slice(0, 9).replace(/\.$/, "");
+  return Number(s) > 0 ? s : null;
+}
+export function cleanPercent(text: string, max: number): number | null {
+  const v = Number(text.trim().replace("%", ""));
+  return Number.isFinite(v) && v > 0 && v <= max ? v : null;
+}
+
+export const n18 = (v: bigint, dec = 18) => Number(formatUnits(v, dec));
+export const core = (v: bigint) => `${amount(n18(v))} CORE`;
+export const pct = (bps: number) => `${bps / 100}%`;
+const usdOf = (v: number | null) => (v !== null && v > 0 ? ` ≈ ${money(v)}` : "");
+const signed = (v: number, f: (n: number) => string) => `${v < 0 ? "-" : "+"}${f(Math.abs(v))}`;
+type Btn = {text: string; callback_data?: string; url?: string};
+export type Markup = {inline_keyboard: Btn[][]};
+export const MENU_BTN: Btn = {text: "🏠 Menu", callback_data: "t:menu"};
+
+export interface CardData {
+  info: Info;
+  s: State;
+  held: bigint;
+  core: bigint;
+  coreUsd: number | null;
+  /** What this trade gives now, from the exchange itself. */
+  est: {out: bigint; name: string; impact: number; over: boolean; tax: number} | null;
+  feeBps: number;
+  pos: Position | null;
+  /** What the held tokens would sell for now. */
+  worth: bigint | null;
+}
+
+export function profit(p: Position | null, worth: bigint | null, held: bigint): {pct: number; core: number} | null {
+  if (!p || p.tokens <= 0n || p.cost <= 0n || worth === null || held <= 0n) return null;
+  // Only the part bought here: tokens sent in from outside have no known cost.
+  const mine = p.tokens > held ? held : p.tokens;
+  const value = (worth * mine) / held;
+  const cost = (p.cost * mine) / p.tokens;
+  if (cost <= 0n) return null;
+  return {pct: (Number(value) / Number(cost) - 1) * 100, core: n18(value) - n18(cost)};
+}
+
+const profitLine = (g: {pct: number; core: number}, usd: number | null) => `${g.pct >= 0 ? "🟢" : "🔴"} <b>PnL: ${signed(g.pct, (n) => `${n.toFixed(2)}%`)}</b> · ${signed(g.core, (n) => `${amount(n)} CORE`)}${usd ? ` (${signed(g.core * usd, money)})` : ""}`;
+
+export function cardText(c: CardData): string {
+  const {info: i, s} = c;
+  const sym = esc(i.symbol.slice(0, 16));
+  const lines = [
+    `🪙 <b>${esc(i.name.slice(0, 40))}</b> (${sym})`,
+    i.bonding !== null ? `🏁 memeko curve • ${i.bonding.toFixed(1)}% to graduation` : `🔄 ${esc(c.est?.name ?? "Core")}${i.memeko ? " • 🎓 Graduated" : ""}`,
+    `<code>${i.address}</code>`,
+    "",
+    `💵 Price: ${i.priceUsd === null ? "n/a" : money(i.priceUsd)}`,
+  ];
+  if (i.mcap !== null) lines.push(`📊 Mcap: ${money(i.mcap)}`);
+  if (i.liq !== null) lines.push(`💧 Liq: ${money(i.liq)}${i.mcap ? ` • ${((i.liq / i.mcap) * 100).toFixed(2)}% of mcap` : ""}`);
+  const day = [i.change === null ? "" : `📈 24h: ${signed(i.change, (n) => `${n.toFixed(2)}%`)}`, i.vol === null ? "" : `🔊 Vol: ${money(i.vol)}`].filter(Boolean);
+  if (day.length) lines.push(day.join(" • "));
+  if (i.holders !== null) lines.push(`👥 Holders: ${i.holders.toLocaleString("en-US")}`);
+  lines.push(`🔗 ${[...i.links, {text: "Scan", url: addressUrl(i.address)}].map((l) => `<a href="${esc(l.url).replace(/"/g, "&quot;")}">${l.text}</a>`).join(" • ")}`, "");
+  const held = n18(c.held, i.decimals);
+  const heldLine = `🎒 You hold: ${amount(held)} ${sym}${usdOf(i.priceUsd === null ? null : held * i.priceUsd)}`;
+  const g = profit(c.pos, c.worth, c.held);
+  if (s.side === "b") {
+    lines.push(`🟢 <b>BUY ${sym}</b>`, `💳 Amount: ${s.amt ? `${amount(Number(s.amt))} CORE${usdOf(c.coreUsd ? Number(s.amt) * c.coreUsd : null)}` : "Not selected"}`);
+    if (c.est && s.amt) lines.push(c.est.over ? "⚠️ More than memeko allows in one buy. Pick less." : `🎯 You get: ≈ ${amount(n18(c.est.out, i.decimals))} ${sym}`);
+  } else {
+    lines.push(`🔴 <b>SELL ${sym}</b>`, `💳 Amount: ${s.amt ? `${s.amt}% (${amount((held * Number(s.amt)) / 100)} ${sym})` : "Not selected"}`);
+    if (c.est && s.amt && c.est.out > 0n) lines.push(`💰 You get: ≈ ${core(c.est.out)}${usdOf(c.coreUsd ? n18(c.est.out) * c.coreUsd : null)}`);
+  }
+  if (c.est?.tax) lines.push(`🧾 This token takes a ${pct(c.est.tax)} tax on ${s.side === "b" ? "buys" : "sells"}`);
+  if (c.est && s.amt && c.est.impact >= 0.05) lines.push(`⚠️ This size moves the price by ${(c.est.impact * 100).toFixed(0)}%`);
+  lines.push(`⚙️ Slippage: ${pct(s.slip)}${c.feeBps ? ` • Fee: ${pct(c.feeBps)}` : ""}`, heldLine);
+  if (g) lines.push(profitLine(g, c.coreUsd));
+  lines.push(`👛 Wallet: ${core(c.core)}${usdOf(c.coreUsd ? n18(c.core) * c.coreUsd : null)}`);
+  return lines.join("\n");
+}
+
+export function cardButtons(i: Info, s: State, site: string, has: boolean): Markup {
+  const buy = s.side === "b";
+  const to = (text: string, on: boolean, next: Partial<State>): Btn => ({text: `${on ? "✓ " : ""}${text}`, callback_data: pack("c", {...s, ...next})});
+  const opts = buy ? BUY_AMOUNTS.map((v) => to(`${v} CORE`, s.amt === v, {amt: v})) : SELL_PARTS.map((v) => to(`${v}%`, s.amt === v, {amt: v}));
+  const own = s.amt && !(buy ? BUY_AMOUNTS : SELL_PARTS).includes(s.amt);
+  const sym = i.symbol.slice(0, 16);
+  return {
+    inline_keyboard: [
+      [
+        {text: buy ? "🟢 BUY ✓" : "🟢 BUY", callback_data: pack("c", {...s, side: "b", amt: buy ? s.amt : ""})},
+        {text: buy ? `🔴 SELL${has ? "" : " 🔒"}` : "🔴 SELL ✓", callback_data: pack("c", {...s, side: "s", amt: buy ? "" : s.amt})},
+      ],
+      opts.slice(0, 2),
+      opts.slice(2),
+      [{text: own ? `✓ ${s.amt}${buy ? " CORE" : "%"} ✏️` : "✏️ Custom", callback_data: pack("x", s)}],
+      [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
+      [{text: `${buy ? "🟢 BUY" : "🔴 SELL"} — ${s.amt ? `${s.amt}${buy ? " CORE" : "%"} ` : ""}${sym}`, callback_data: pack("g", s)}],
+      [{text: "📈 Chart / Dex", url: i.memeko ? `${site}/token/${i.address}/` : `https://www.geckoterminal.com/core/tokens/${i.address}`}, {text: "🔄 Refresh", callback_data: pack("r", s)}],
+      [{text: "📊 PnL", callback_data: pack("p", s)}, MENU_BTN],
+    ],
+  };
+}
+
+export const menuText = (address: string, bal: bigint, usd: number | null) =>
+  [
+    "🏎️ <b>Roadster Trade</b>",
+    "Buy and sell any Core token from Telegram: memeko, ArcherSwap, IceCreamSwap, ShadowSwap, OpenEx, LFGSwap and SushiSwap, always at the best price of them all.",
+    "",
+    "👛 Your wallet (tap to copy):",
+    `<code>${address}</code>`,
+    `Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
+    "",
+    bal > 0n ? "Paste a <b>token address</b> to trade it. 👇" : "1️⃣ Send <b>CORE</b> (Core network) to your wallet\n2️⃣ Paste a <b>token address</b> to trade it",
+  ].join("\n");
+
+export const MENU: Markup = {
+  inline_keyboard: [
+    [{text: "💰 Buy", callback_data: "t:buy"}, {text: "📊 Positions", callback_data: "t:pos"}],
+    [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "📤 Withdraw", callback_data: "t:wd"}],
+    [{text: "🔔 Buy alerts for my group", callback_data: "t:alerts"}],
+  ],
+};
+
+export const walletText = (address: string, bal: bigint, usd: number | null) =>
+  [
+    "👛 <b>Your trading wallet</b>",
+    `<code>${address}</code>`,
+    `Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
+    "",
+    "Send only coins on the <b>Core</b> network to this address.",
+    "The bot keeps the key encrypted and trades only when you tap a button. Keep here only what you trade with, and save your key: <b>Export key</b>.",
+    "",
+    `<a href="${addressUrl(address)}">View on CoreScan</a>`,
+  ].join("\n");
+export const WALLET: Markup = {inline_keyboard: [[{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}], [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN]]};
+
+const link = (hash: string | null) => (hash ? `\n<a href="${txUrl(hash)}">🔎 View transaction</a>` : "");
+export const sentText = (t: Trade) => `⏳ <b>Confirming</b>${t.side === "withdraw" ? "" : ` on ${esc(t.route)}`}…${link(t.hash)}`;
+
+/** The end of a trade, from the numbers on the chain. */
+export function resultText(t: Trade): string {
+  const sym = esc(t.symbol.slice(0, 16));
+  const n = `${amount(n18(BigInt(t.tokens), t.decimals))} ${sym}`;
+  const fee = BigInt(t.fee);
+  const feeLine = fee > 0n ? `\nBot fee: ${core(fee)}` : "";
+  if (t.status === "failed") return `❌ <b>${t.side === "withdraw" ? "Not sent" : `${t.side === "buy" ? "Buy" : "Sell"} didn't go through`}</b>\n${t.hash ? "The network turned it down. Only the small network fee was used. The price may have moved: try again or raise the slippage." : "Nothing was traded. Please try again."}${link(t.hash)}`;
+  if (t.side === "withdraw") return `✅ <b>Sent ${core(BigInt(t.core))}</b>\nTo: <code>${esc(t.route)}</code>${link(t.hash)}`;
+  if (t.side === "buy") return `✅ <b>Bought ${n}</b>\n💳 Spent: ${core(BigInt(t.core))} on ${esc(t.route)}${feeLine}${link(t.hash)}`;
+  return `✅ <b>Sold ${n}</b>\n💰 Received: ${core(BigInt(t.core) - fee)} on ${esc(t.route)}${feeLine}${link(t.hash)}`;
+}
+
+export function pnlText(i: Pick<Info, "name" | "symbol" | "decimals">, p: Position | null, worth: bigint | null, held: bigint, usd: number | null): string {
+  const sym = esc(i.symbol.slice(0, 16));
+  const head = `📊 <b>PnL: ${esc(i.name.slice(0, 40))}</b> (${sym})`;
+  if (!p) return `${head}\n\nYou haven't traded this token here yet.`;
+  const g = profit(p, worth, held);
+  const real = n18(p.realized);
+  return [
+    head,
+    "",
+    `💳 Bought for: ${core(p.spent)}`,
+    `💰 Sold for: ${core(p.received)}`,
+    `🎒 Holding: ${amount(n18(held, i.decimals))} ${sym}${worth !== null && held > 0n ? ` (sells for ${core(worth)})` : ""}`,
+    "",
+    ...(g ? [profitLine(g, usd)] : []),
+    `✅ Profit taken: ${signed(real, (n) => `${amount(n)} CORE`)}${usd ? ` (${signed(real * usd, money)})` : ""}`,
+  ].join("\n");
+}
+
+export interface Holding {
+  info: {address: string; symbol: string; decimals: number};
+  held: bigint;
+  worth: bigint | null;
+  pos: Position | null;
+}
+export function positionsText(hs: Holding[], bal: bigint, usd: number | null): string {
+  const total = hs.reduce((a, h) => a + (h.worth ?? 0n), bal);
+  const lines = ["📊 <b>Your positions</b>", `Total: <b>${core(total)}</b>${usdOf(usd ? n18(total) * usd : null)}`, `💵 Free: ${core(bal)}`, ""];
+  if (!hs.length) lines.push("No tokens yet. Paste a token address to buy one.");
+  for (const h of hs) {
+    const g = profit(h.pos, h.worth, h.held);
+    lines.push(`<b>${esc(h.info.symbol.slice(0, 16))}</b>: ${amount(n18(h.held, h.info.decimals))}${h.worth !== null ? ` → ${core(h.worth)}${usdOf(usd ? n18(h.worth) * usd : null)}` : ""}`);
+    if (g) lines.push(`   ${profitLine(g, usd)}`);
+  }
+  return lines.join("\n");
+}
+export const positionsButtons = (hs: Holding[], slip: number): Markup => ({
+  inline_keyboard: [
+    ...hs.map((h) => {
+      const s: State = {token: h.info.address, side: "b", amt: "", slip};
+      return [{text: `🟢 Buy ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", s)}, {text: `🔴 Sell ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", {...s, side: "s"})}];
+    }),
+    [{text: "🔄 Refresh", callback_data: "t:pos"}, MENU_BTN],
+  ],
+});
+
+export const withdrawText = (max: bigint, to: string) => `📤 <b>Withdraw CORE</b>\nTo: <code>${to}</code>\nYou can send up to <b>${core(max)}</b>.\n\nPick how much, or send me a number:`;
+export const WITHDRAW: Markup = {inline_keyboard: [[25, 50, 100].map((v) => ({text: v === 100 ? "All" : `${v}%`, callback_data: `t:wa:${v}`})), [{text: "Cancel", callback_data: "t:menu"}]]};
+export const confirmText = (a: bigint, to: string) => `📤 <b>Send ${n18(a)} CORE?</b>\nTo: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
+export {short};

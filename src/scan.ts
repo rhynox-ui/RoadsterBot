@@ -1,4 +1,5 @@
 // Watches Core and posts buys. Runs from the every-minute cron.
+import {tradeCron} from "./trade";
 import type {PublicClient} from "viem";
 import {GRAD_DEX, TOPIC, WCORE} from "./chain";
 import {allWatches, getMeta, releaseLock, setMeta, takeLock} from "./db";
@@ -349,6 +350,8 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     // Protection timers (late join checks, timed deletes, repeating posts) also run beside the buy scan.
     let guardJob: Promise<unknown> | null = guardCron({db: d.db, tg: d.tg}).catch((e) => console.log("guard", String((e as Error)?.message ?? e))).finally(() => (guardJob = null));
     let lastDelete = Date.now();
+    // Trading only finishes what people already started. It runs beside everything else and can never hold it up.
+    const tradeJob = tradeCron({env: d.env, db: d.db, tg: d.tg, client: d.client}).catch((e) => console.log("trade cron", String((e as Error)?.message ?? e).slice(0, 200)));
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();
       try {
@@ -373,6 +376,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     }
     if (raidJob) await raidJob;
     if (guardJob) await guardJob;
+    await Promise.race([tradeJob, new Promise((r) => setTimeout(r, 3_000))]);
   } finally {
     await releaseLock(d.db, "scan");
   }

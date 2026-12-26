@@ -1,0 +1,464 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {test} from "node:test";
+import {decodeFunctionData, encodeAbiParameters, keccak256, pad, parseEther, parseTransaction, recoverTransactionAddress} from "viem";
+import {privateKeyToAccount} from "viem/accounts";
+import {handleUpdate} from "../src/bot";
+import {TOPIC} from "../src/chain";
+import {runScan} from "../src/scan";
+import {decryptKey, encryptKey} from "../src/trade/crypto";
+import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
+import {pictureType, safeUrl} from "../src/trade/info";
+import {ensureTradeTables, position, setPending, TRADE_TABLES, tradeOn, type Trade} from "../src/trade/store";
+import {cleanAmount, pack, unpack} from "../src/trade/ui";
+import {tradeCron} from "../src/trade";
+import {env, fakeClient, fakeTelegram, memoryD1, mockFetch} from "./helpers";
+
+const TOKEN = "0x9bef3427e345dede701f75d3255e8e329df7e7fe";
+const CURVE = "0x8692374f762a228f14c9d8fe83cbfc25262ac0b1";
+const USER = 42;
+const ADMIN = 7;
+const GROUP = "-100500";
+const E18 = 10n ** 18n;
+const SECRET = "a long random text for the tests only 123456";
+
+/** A tiny Core: one memeko token at 1000 tokens per CORE with a 1% curve fee. Real signed transactions are read and applied. */
+function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint} = {}) {
+  const base = fakeClient({tokens: {[TOKEN]: {name: "Roadster", symbol: "ROADSTER", decimals: 18, supply: 10n ** 27n}}, curves: [TOKEN]}).client;
+  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[]};
+  const lc = (x: string) => x.toLowerCase();
+  const add = (m: Map<string, bigint>, a: string, v: bigint) => m.set(lc(a), (m.get(lc(a)) ?? 0n) + v);
+  const buyOut = (v: bigint) => v * 990n;
+  const sellOut = (n: bigint) => (n * 99n) / 100_000n;
+  const topic = (a: string) => pad(lc(a) as `0x${string}`);
+  const data = (...v: bigint[]) => encodeAbiParameters(v.map(() => ({type: "uint256"})), v);
+  const client = {
+    ...base,
+    getBalance: async ({address}: any) => s.core.get(lc(address)) ?? 0n,
+    getGasPrice: async () => 60n * 10n ** 9n,
+    getTransactionCount: async ({address}: any) => s.nonce.get(lc(address)) ?? 0,
+    estimateGas: async () => 200_000n,
+    getTransactionReceipt: async ({hash}: any) => {
+      const r = s.receipts.get(hash);
+      if (!r || s.hold) throw new Error("not found");
+      return r;
+    },
+    readContract: async (q: any) => {
+      if (q.functionName === "previewBuy") return [buyOut(q.args[1]), 0n, 0n, 0n, 0n];
+      if (q.functionName === "previewSell") return [sellOut(q.args[1]), 0n, 0n];
+      if (q.functionName === "balanceOf") return s.tokens.get(lc(q.args[0])) ?? 0n;
+      if (q.functionName === "allowance") return s.allowed.get(lc(q.args[0])) ?? 0n;
+      if (q.functionName === "totalSupply") {
+        if (lc(q.address) === TOKEN) return 1n;
+        throw new Error("no code");
+      }
+      const r = await base.readContract(q);
+      if (q.functionName === "curves" && s.maxBuy) r[6] = s.maxBuy;
+      return r;
+    },
+    multicall: async (q: any) => {
+      const r = await base.multicall(q);
+      return q.contracts.map((c: any, i: number) => (c.functionName === "balanceOf" ? {status: "success", result: s.tokens.get(lc(c.args[0])) ?? 0n} : r[i]));
+    },
+    sendRawTransaction: async ({serializedTransaction: raw}: any) => {
+      const tx = parseTransaction(raw);
+      const from = lc(await recoverTransactionAddress({serializedTransaction: raw}));
+      assert.equal(tx.chainId, 1116);
+      assert.equal(tx.nonce, s.nonce.get(from) ?? 0, "nonces in order");
+      s.nonce.set(from, (tx.nonce ?? 0) + 1);
+      s.sent.push({...tx, from});
+      const hash = keccak256(raw);
+      const logs: any[] = [];
+      const fail = o.revert && tx.data;
+      if (!fail) {
+        add(s.core, from, -(tx.value ?? 0n));
+        add(s.core, tx.to!, tx.value ?? 0n);
+        if (lc(tx.to!) === CURVE) {
+          const f = decodeFunctionData({abi: curveTradeAbi, data: tx.data!});
+          if (f.functionName === "buy") {
+            const n = buyOut(tx.value!);
+            assert.ok(f.args[1] > 0n && f.args[1] <= n, "a real minimum");
+            add(s.tokens, from, n);
+            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(CURVE), topic(from)], data: data(n)}, {address: CURVE, topics: [TOPIC.bought, topic(TOKEN), topic(from)], data: data(tx.value!, n, 0n, 0n, 0n, 0n, 0n, 0n)});
+          } else if (f.functionName === "sell") {
+            const n = f.args[1];
+            assert.ok((s.allowed.get(from) ?? 0n) >= n, "approved first");
+            add(s.tokens, from, -n);
+            add(s.core, from, sellOut(n));
+            s.allowed.set(from, 0n);
+            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(CURVE)], data: data(n)}, {address: CURVE, topics: [TOPIC.sold, topic(TOKEN), topic(from)], data: data(n, sellOut(n), 0n, 0n, 0n, 0n, 0n, 0n)});
+          }
+        } else if (lc(tx.to!) === TOKEN) {
+          const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
+          if (f.functionName === "approve") s.allowed.set(from, f.args[1]);
+        }
+      }
+      s.receipts.set(hash, {status: fail ? "reverted" : "success", logs});
+      return hash;
+    },
+  };
+  return {client, s};
+}
+
+function setup(o: Parameters<typeof fakeCore>[0] & {off?: boolean; fail?: (m: string, b: any) => any} = {}) {
+  const db = memoryD1();
+  const core = fakeCore(o);
+  const {tg, calls} = fakeTelegram({admins: [ADMIN], fail: o.fail});
+  const d = {env: {...env(db), ...(o.off ? {} : {WALLET_SECRET: SECRET})}, db, tg, client: core.client} as any;
+  const web = mockFetch({});
+  let n = 0;
+  const say = (text: string, from = USER) => handleUpdate(d, {message: {message_id: ++n, chat: {id: from, type: "private"}, from: {id: from}, text}});
+  const tap = (data: string, extra: any = {}) => handleUpdate(d, {callback_query: {id: `q${++n}`, from: {id: USER}, data, message: {message_id: 9, chat: {id: USER, type: "private"}, photo: [1]}, ...extra}});
+  const wallet = async (id = USER) => (await db.prepare("SELECT address FROM trade_users WHERE user_id = ?").bind(String(id)).first<{address: string}>())?.address.toLowerCase();
+  const texts = () => calls.filter((c) => c.method !== "answerCallbackQuery").map((c) => String(c.body.text ?? c.body.caption ?? ""));
+  const fund = async (v: string) => {
+    await say("/trade");
+    core.s.core.set((await wallet())!, parseEther(v));
+  };
+  return {d, db, calls, s: core.s, say, tap, wallet, texts, fund, web, trades: async () => (await db.prepare("SELECT * FROM trades ORDER BY id").all<Trade>()).results};
+}
+const st = (side: "b" | "s", amt: string, slip = 500) => ({token: TOKEN, side, amt, slip});
+
+test("trading tables = migration 0006", () => {
+  const strip = (x: string) => x.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
+  assert.equal(strip(TRADE_TABLES), strip(readFileSync(new URL("../migrations/0006_trade.sql", import.meta.url), "utf8")));
+});
+
+test("wallet keys: encrypted, tied to their wallet and secret, never saved in plain", async () => {
+  const key = `0x${"ab".repeat(32)}` as const;
+  const blob = encryptKey(SECRET, key, "0xAA");
+  assert.equal(decryptKey(SECRET, blob, "0xaa"), key);
+  assert.ok(!blob.includes("ab".repeat(8)) && blob !== encryptKey(SECRET, key, "0xAA"));
+  assert.throws(() => decryptKey("another secret", blob, "0xaa"));
+  assert.throws(() => decryptKey(SECRET, blob, "0xbb"));
+  assert.throws(() => decryptKey(SECRET, blob.slice(0, -4) + "AAA=", "0xaa"));
+});
+
+test("buttons carry the whole trade, fit Telegram's limit, and refuse odd values", () => {
+  const b = pack("g", {token: TOKEN, side: "b", amt: "123456.78", slip: 1500});
+  assert.ok(b.length <= 64);
+  assert.deepEqual(unpack(b), {op: "g", s: {token: TOKEN, side: "b", amt: "123456.78", slip: 1500}});
+  for (const x of [`t:g:${TOKEN.slice(2)}:s:101:500`, `t:g:${TOKEN.slice(2)}:s:1.5:500`, `t:g:${TOKEN.slice(2)}:b:-5:500`, `t:g:${TOKEN.slice(2)}:b:5:9000`, "t:g:zz:b:5:500"]) assert.equal(unpack(x), null, x);
+  assert.deepEqual(["1,500.5 CORE", "0", "abc", "1e9", "12345678", "0.000001"].map(cleanAmount), ["1500.5", null, null, null, null, "0.000001"]);
+});
+
+test("profit: average cost, sells after the fee, outside tokens give no made-up profit", () => {
+  const t = (side: "buy" | "sell", core: bigint, tokens: bigint, fee = 0n) => ({side, token: TOKEN, symbol: "R", decimals: 18, core: String(core), tokens: String(tokens), fee: String(fee)});
+  const p = position([t("buy", 100n, 1000n), t("buy", 300n, 1000n), t("sell", 303n, 1000n, 3n)])!;
+  assert.deepEqual([p.tokens, p.cost, p.realized, p.spent, p.received], [1000n, 200n, 100n, 400n, 300n]);
+  const q = position([t("buy", 100n, 100n), t("sell", 400n, 200n)])!;
+  assert.deepEqual([q.tokens, q.cost, q.realized], [0n, 0n, 100n]);
+});
+
+test("paste an address → card with logo and buttons; buy and sell 100%: numbers from the chain, 1% fee once", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.say(TOKEN);
+    const card = x.calls.filter((c) => c.method === "sendPhoto").at(-1)!;
+    assert.match(card.body.caption, /Roadster<\/b> \(ROADSTER\)/);
+    assert.match(card.body.caption, /Fee: 1%/);
+    assert.ok(card.body.photo instanceof Blob && card.body.photo.size > 500, "a picture even without a logo");
+    const kb = card.body.reply_markup;
+    assert.match(kb, /100 CORE.*Custom.*15%.*BUY — ROADSTER.*Chart.*Refresh.*PnL.*Menu/s);
+
+    await x.tap(pack("g", st("b", "100")));
+    const w = (await x.wallet())!;
+    assert.equal(x.s.tokens.get(w), 99n * E18 * 990n);
+    assert.equal(x.s.core.get(FEE_WALLET), E18, "1% of 100");
+    assert.equal(x.s.core.get(w), 900n * E18);
+    let t = (await x.trades())[0];
+    assert.deepEqual([t.status, t.core, t.tokens, t.fee, t.fee_state], ["done", String(100n * E18), String(99n * E18 * 990n), String(E18), "sent"]);
+    assert.ok(x.texts().some((v) => /Bought 98,010 ROADSTER/.test(v)));
+    const again = x.calls.filter((c) => c.method === "editMessageCaption").at(-1)!;
+    assert.match(again.body.caption, /Amount: Not selected[\s\S]*PnL: -/, "amount is cleared after a trade");
+
+    await x.tap(pack("g", st("s", "100")));
+    assert.equal(x.s.tokens.get(w), 0n);
+    const approve = decodeFunctionData({abi: tokenAbi, data: x.s.sent[2].data});
+    assert.equal(approve.args![1], 99n * E18 * 990n, "approves only this amount");
+    t = (await x.trades())[1];
+    const got = (99n * E18 * 990n * 99n) / 100_000n;
+    assert.deepEqual([t.core, t.fee], [String(got), String(got / 100n)]);
+    assert.equal(x.s.core.get(FEE_WALLET), E18 + got / 100n);
+
+    // Run the every-minute job again and again: nothing more is sent.
+    const sent = x.s.sent.length;
+    for (let i = 0; i < 3; i++) await tradeCron(x.d);
+    assert.equal(x.s.sent.length, sent);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a tap delivered twice, two taps at once, and no amount: at most one trade", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    const buy = pack("g", st("b", "100"));
+    await x.tap(buy, {id: "same"});
+    await x.tap(buy, {id: "same"});
+    const buys = () => x.s.sent.filter((t) => t.to.toLowerCase() === CURVE).length;
+    assert.equal(buys(), 1);
+    await Promise.all([x.tap(buy, {id: "a"}), x.tap(buy, {id: "b"})]);
+    assert.equal(buys(), 2);
+    assert.ok(x.texts().some((t) => /already going through/.test(t)));
+    await x.tap(pack("g", st("b", "")));
+    assert.equal(buys(), 2);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("cut off after sending: the every-minute job finishes it once, with the fee once", async () => {
+  const x = setup({hold: true});
+  try {
+    await x.fund("1000");
+    const real = Date.now;
+    const run = x.tap(pack("g", st("b", "100")));
+    // Jump past the wait for the receipt.
+    let skew = 0;
+    Date.now = () => real() + skew;
+    await new Promise((r) => setTimeout(r, 50));
+    skew = 25_000;
+    await run;
+    Date.now = real;
+    assert.equal((await x.trades())[0].status, "sent");
+    assert.equal(x.s.core.get(FEE_WALLET), undefined);
+    await x.tap(pack("g", st("b", "100")));
+    assert.ok(x.texts().some((t) => /still confirming/.test(t)), "no second trade meanwhile");
+    x.s.hold = false;
+    await Promise.all([tradeCron(x.d), tradeCron(x.d)]);
+    await tradeCron(x.d);
+    assert.equal((await x.trades())[0].status, "done");
+    assert.equal(x.s.core.get(FEE_WALLET), E18);
+    assert.equal(x.texts().filter((t) => /Bought/.test(t)).length, 1);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("refused or too big trades: a clear message, no fee, no position", async () => {
+  const x = setup({revert: true});
+  try {
+    await x.fund("1000");
+    await x.tap(pack("g", st("b", "100")));
+    assert.equal((await x.trades())[0].status, "failed");
+    assert.ok(x.texts().some((t) => /Buy didn't go through/.test(t)));
+    assert.equal(x.s.core.get(FEE_WALLET), undefined);
+    await x.tap(pack("g", st("b", "1000")));
+    assert.ok(x.texts().some((t) => /Not enough CORE/.test(t)));
+    await x.tap(pack("g", st("s", "50")));
+    assert.equal(x.s.sent.length, 1);
+  } finally {
+    x.web.restore();
+  }
+  const y = setup({maxBuy: 1000n * E18});
+  try {
+    await y.fund("1000");
+    await y.tap(pack("g", st("b", "100")));
+    assert.ok(y.texts().some((t) => /more than memeko allows/.test(t)));
+    assert.equal(y.s.sent.length, 0);
+  } finally {
+    y.web.restore();
+  }
+  assert.match(plainError({details: "execution reverted: INSUFFICIENT_OUTPUT_AMOUNT"}), /slippage/);
+  assert.match(plainError(new Error("secret internal text 0xkey")), /didn't answer/);
+});
+
+test("withdraw asks for the address, the amount and a yes; bad addresses are refused", async () => {
+  const x = setup();
+  const to = "0x1234567890123456789012345678901234567890";
+  try {
+    await x.fund("100");
+    await x.tap("t:wd");
+    for (const bad of ["hello", (await x.wallet())!, `0x${"0".repeat(40)}`, TOKEN]) await x.say(bad);
+    assert.equal(x.s.sent.length, 0);
+    await x.say(to);
+    await x.say("40");
+    assert.equal(x.s.sent.length, 0, "not before the yes");
+    await x.tap("t:wok");
+    assert.equal(x.s.core.get(to), 40n * E18);
+    await x.tap("t:wok");
+    assert.equal(x.s.core.get(to), 40n * E18, "the same yes works once");
+    assert.equal(x.s.core.get(FEE_WALLET), undefined, "no fee on withdrawals");
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("only the owner, only in private: group taps and other people's buttons do nothing", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.tap(pack("g", st("b", "100")), {message: {message_id: 5, chat: {id: Number(GROUP), type: "supergroup"}}});
+    await x.tap("t:key2", {message: {message_id: 5, chat: {id: Number(GROUP), type: "supergroup"}}});
+    await x.tap("t:key2", {from: {id: 99}});
+    assert.equal(x.s.sent.length, 0);
+    assert.ok(!x.texts().some((t) => /private key/.test(t)));
+    await x.tap("t:key2");
+    const m = x.calls.find((c) => /Your private key/.test(c.body.text ?? ""))!;
+    assert.equal(m.body.chat_id, String(USER));
+    const key = /<code>(0x[0-9a-f]{64})/.exec(m.body.text)![1] as `0x${string}`;
+    assert.equal(privateKeyToAccount(key).address.toLowerCase(), await x.wallet());
+    assert.ok(await x.db.prepare("SELECT 1 AS n FROM cleanup WHERE chat_id = ?").bind(String(USER)).first(), "deletes itself");
+    const saved = JSON.stringify([(await x.db.prepare("SELECT * FROM trade_users").all()).results, (await x.db.prepare("SELECT * FROM meta").all()).results]);
+    assert.ok(!saved.includes(key.slice(2)));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a changed WALLET_SECRET never makes new wallets over old ones", async () => {
+  const x = setup();
+  try {
+    await x.say("/trade");
+    const first = await x.wallet();
+    x.d.env = {...x.d.env, WALLET_SECRET: "some other long secret text 1234567890 abc"};
+    await x.say("/trade", 43);
+    assert.equal(await x.wallet(43), undefined);
+    assert.ok(x.texts().some((t) => /Trading is paused/.test(t)));
+    assert.equal(await x.wallet(), first);
+  } finally {
+    x.web.restore();
+  }
+});
+
+/* ---------- nothing else in the bot changes ---------- */
+
+const chatRow = (db: D1Database) => db.prepare("INSERT INTO chats (chat_id, title, type, updated_at) VALUES (?, 'Roadster', 'supergroup', 0)").bind(GROUP).run().catch(() => undefined);
+
+test("without WALLET_SECRET the bot is as before: no trade button, no wallet, address goes to buy alerts", async () => {
+  const x = setup({off: true});
+  try {
+    assert.equal(tradeOn(x.d.env), false);
+    await x.say("/start");
+    assert.ok(!JSON.stringify(x.calls).includes("Trade Core tokens"));
+    await x.say("/trade");
+    await x.tap("t:menu");
+    await tradeCron(x.d);
+    assert.equal(await x.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'trade_users'").first<{n: number}>().then((r) => r!.n), 0);
+    await x.say(`/start g${GROUP}`, ADMIN);
+    await x.say(TOKEN, ADMIN);
+    assert.ok(await x.db.prepare("SELECT 1 AS n FROM watches WHERE chat_id = ? AND token = ?").bind(GROUP, TOKEN).first());
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("group setup and trading don't mix: the address asked for goes to alerts, later ones ask, newest question wins", async () => {
+  const x = setup();
+  try {
+    await chatRow(x.db);
+    await x.tap("t:buy", {from: {id: ADMIN}, message: {message_id: 9, chat: {id: ADMIN, type: "private"}}});
+    await x.say(`/start g${GROUP}`, ADMIN); // group setup came last, so it gets the address
+    await x.say(TOKEN, ADMIN);
+    const watch = () => x.db.prepare("SELECT COUNT(*) AS n FROM watches").first<{n: number}>().then((r) => r!.n);
+    assert.equal(await watch(), 1);
+    assert.ok(!x.calls.some((c) => c.method === "sendPhoto"));
+    await x.db.prepare("DELETE FROM watches").run();
+    await x.say(TOKEN, ADMIN);
+    assert.equal(await watch(), 0, "not added without asking");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Trade it.*Add buy alerts/);
+    await x.tap(`ta:${TOKEN}`, {from: {id: ADMIN}, message: {message_id: 9, chat: {id: ADMIN, type: "private"}}});
+    assert.equal(await watch(), 1);
+    // A number typed for an alert setting still reaches that setting.
+    const w = await x.db.prepare("SELECT id FROM watches").first<{id: number}>();
+    await x.tap(`w:${w!.id}:minbuy`, {from: {id: ADMIN}, message: {message_id: 9, chat: {id: ADMIN, type: "private"}}});
+    await x.say("25", ADMIN);
+    assert.equal((await x.db.prepare("SELECT min_usd FROM watches").first<{min_usd: number}>())!.min_usd, 25);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("in groups nothing changes: /buy, /wallet and pasted addresses never open trading", async () => {
+  const x = setup();
+  try {
+    for (const text of ["/buy", "/wallet", "/trade", TOKEN]) await handleUpdate(x.d, {message: {message_id: 3, chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, from: {id: USER}, text}});
+    assert.equal(await x.wallet().catch(() => undefined), undefined);
+    assert.ok(!JSON.stringify(x.calls).includes("Roadster Trade"));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("trading broken in every way: buy alerts, raids and the rest of the minute job still run", async () => {
+  const x = setup();
+  try {
+    await ensureTradeTables(x.db);
+    // The trade tables are gone and any trade query throws.
+    await x.db.exec("DROP TABLE trades");
+    await x.db.exec("DROP TABLE trade_users");
+    let polls = 0;
+    x.d.client.getBlockNumber = async () => (polls++, 1000n);
+    await runScan(x.d, 120, 40);
+    assert.ok(polls >= 2, "the scan went on");
+    const lock = await x.db.prepare("SELECT value FROM meta WHERE key = 'lock:scan'").first<{value: string}>();
+    assert.equal(lock!.value, "0", "and let the next minute start");
+    await x.say("/trade");
+    assert.ok(x.texts().some((t) => t.startsWith("❌")), "trading says so");
+    await x.say("/help");
+    assert.ok(x.texts().at(-1)!.length > 50);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("best price over all exchanges, with the token's tax taken off", async () => {
+  const out: Record<string, bigint> = {[ROUTERS[1].address]: 900n, [ROUTERS[4].address]: 1000n};
+  const client = {
+    readContract: async () => [1n, 1n, 0n, 0n, 0n, 1n, 0n, 300, 500, 100, 0, 0, true, TOKEN, TOKEN, 0n],
+    multicall: async ({contracts}: any) => contracts.map((c: any) => (out[c.address] && c.args[1].length === 2 ? {status: "success", result: [c.args[0], out[c.address]]} : {status: "failure"})),
+  } as any;
+  const e = {CURVE} as any;
+  const b = (await quote({env: e, client}, "buy", TOKEN, 5n))!;
+  assert.deepEqual([b.name, b.out, b.tax, b.path.at(-1)], ["OpenEx", 970n, 300, TOKEN]);
+  const s = (await quote({env: e, client}, "sell", TOKEN, 5n))!;
+  assert.deepEqual([s.out, s.tax, s.path[0]], [950n, 500, TOKEN]);
+  assert.equal(ROUTERS.filter((r) => r.name === "ArcherSwap").length, 2);
+});
+
+test("logos: a real one is used and kept, a bad file or a refusal gives the made one", async () => {
+  assert.equal(pictureType(new TextEncoder().encode("RIFF1234WEBPVP8 ")), "webp");
+  assert.equal(pictureType(new TextEncoder().encode("<svg onload=1>")), null);
+  assert.deepEqual([safeUrl("javascript:alert(1)"), safeUrl("http://a.b"), safeUrl("https://a.b/c")], [null, null, "https://a.b/c"]);
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, ...new Array(20).fill(1)]);
+  for (const refuse of [false, true]) {
+    const x = setup({fail: (m, b) => (refuse && m === "sendPhoto" && b.photo instanceof File && b.photo.size === png.length ? {ok: false, error_code: 400, description: "IMAGE_PROCESS_FAILED"} : null)});
+    const orig = globalThis.fetch;
+    globalThis.fetch = (async (u: string) => {
+      if (String(u).includes("core-api.memeko.fun")) return Response.json({address: TOKEN, imageUrl: "https://img.example/x.png", twitterUrl: "https://x.com/Roadcoredao", market: {priceUsd: 0.001, marketCapUsd: 1000, bondingProgress: 6.8, holderCount: 21}});
+      if (String(u) === "https://img.example/x.png") return new Response(png);
+      return new Response("{}", {status: 404});
+    }) as typeof fetch;
+    try {
+      await x.say(TOKEN);
+      const p = x.calls.filter((c) => c.method === "sendPhoto").at(-1)!;
+      assert.equal(p.body.photo.size === png.length, !refuse);
+      assert.match(p.body.caption, /6\.8% to graduation[\s\S]*Holders: 21[\s\S]*x\.com\/Roadcoredao/);
+      await x.say(TOKEN);
+      assert.match(String(x.calls.filter((c) => c.method === "sendPhoto").at(-1)!.body.photo), /^photo\d+$/, "second time from Telegram itself");
+    } finally {
+      globalThis.fetch = orig;
+      x.web.restore();
+    }
+  }
+});
+
+test("typing an amount after ✏️ opens the card with it; a command in between forgets the question", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.tap(pack("x", st("b", "")));
+    await x.say("250.5");
+    assert.match(x.calls.filter((c) => c.method === "sendPhoto").at(-1)!.body.reply_markup, new RegExp(pack("g", st("b", "250.5"))));
+    await setPending(x.db, USER, {t: "ca"});
+    await x.say("/help");
+    const n = x.calls.length;
+    await x.say("hello");
+    assert.ok(!x.calls.slice(n).some((c) => /token address\. It starts/.test(c.body.text ?? "")));
+  } finally {
+    x.web.restore();
+  }
+});
