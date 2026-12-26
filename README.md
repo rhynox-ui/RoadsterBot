@@ -52,6 +52,8 @@ Also: `/add`, `/remove $TICKER`, `/list`, `/settings`, `/help`. Only chat admins
 - The raid card has **Like / Repost / Reply / Open post** buttons and progress bars that update by themselves
   (about every 30 seconds). When every target is hit: **Raid complete** + thank-you; when time runs out: **time is up**.
   **🛑 Cancel raid** on the card (admins only), `/cancelraid` or `/endraid` stops it any time.
+- A running raid stays at the bottom: when people or buy alerts post below it, the bot posts the card again without a
+  sound and deletes the old one, at most every 30 seconds. In a quiet chat it stays where it is.
 - **Lock**: members can't write until the raid ends; the old chat permissions are put back after.
   Needs the bot to be admin with the "Ban users" right.
 - Counts come from free public X mirrors (fxtwitter, vxtwitter backup), no X API key.

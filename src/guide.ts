@@ -103,6 +103,7 @@ export const GUIDE: GuidePage[] = [
       "= 50 likes, 30 reposts, 20 replies.",
       "Add a 4th number for bookmarks, <code>20m</code> or <code>1h</code> for the time (it starts right away), <code>lock</code> to mute the chat until it's done.",
       "",
+      "While it runs, the raid stays at the bottom of the chat so everyone sees it.",
       "🛑 <b>Cancel raid</b> under the raid, or /endraid: stop it early (admins)",
       "<code>/raidset 50 30 20 10 30m</code>: default targets for this group",
       "<code>/autoraid off</code>: stop offering raids on X links",

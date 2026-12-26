@@ -9,7 +9,7 @@ import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from
 import {checkMessage, getSettings, GUARD_COMMANDS, GUARD_NAMES, guardCommand, guardKeyboard, guardMenuText, guardToggle, isGuardCommand, onJoin, onVerifyTap, senderIsAdmin} from "./guard";
 import {onPortalTap, parseVerifyStart, setPortal, startVerify} from "./portal";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
-import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, MAX_MINUTES, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions, type RaidRequest} from "./raid";
+import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, messageBelow, MAX_MINUTES, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions, type RaidRequest} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
@@ -431,6 +431,8 @@ export async function handleUpdate(d: Deps, u: any): Promise<void> {
   const m: Msg = u.message ?? u.channel_post;
   if (!m?.chat) return;
   if (m.chat.type === "private") return onPrivate(d, m);
+  // A running raid stays at the bottom: note that something is below it now.
+  await messageBelow(d.db, String(m.chat.id), m.message_id, d.now).catch(() => undefined);
   return onGroup(d, m);
 }
 

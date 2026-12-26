@@ -3,6 +3,7 @@ import {handleUpdate} from "./bot";
 import {publicClient} from "./chain";
 import {setMeta} from "./db";
 import type {Env} from "./env";
+import {watchSends} from "./raid";
 import {ensureSchema} from "./schema";
 import {ensureWebhook, runScan} from "./scan";
 import {Telegram, webhookToken} from "./telegram";
@@ -15,7 +16,7 @@ export function sameSecret(a: string | null, b: string | undefined): boolean {
   return x === 0;
 }
 
-const deps = (env: Env) => ({env, db: env.DB, tg: new Telegram(env.TELEGRAM_BOT_TOKEN), client: publicClient(env.CORE_RPC_URL)});
+const deps = (env: Env) => ({env, db: env.DB, tg: watchSends(env.DB, new Telegram(env.TELEGRAM_BOT_TOKEN)), client: publicClient(env.CORE_RPC_URL)});
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {

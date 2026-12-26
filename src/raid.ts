@@ -36,6 +36,9 @@ export const RAID_POLL_MS = 15_000;
 /** The raid card is edited at most this often, so buy alerts keep Telegram's per-chat limit. */
 export const RAID_RENDER_MS = 30_000;
 
+/** A running raid stays the newest message: when others are below it, the card moves down, at most this often. */
+export const RAID_MOVE_MS = 30_000;
+
 export interface RaidRequest {
   tweetId: string;
   url: string;
@@ -292,6 +295,44 @@ export async function activeRaid(db: D1Database, chatId: string): Promise<Raid |
   return (await db.prepare("SELECT * FROM raids WHERE chat_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1").bind(chatId).first<Raid>()) ?? null;
 }
 
+/** Notes that a message was posted below the raid card. Writes once per card position, however busy the chat is. */
+export async function messageBelow(db: D1Database, chatId: string, messageId: number, now = Date.now()): Promise<void> {
+  if (!chatId.startsWith("-") || !(messageId > 0)) return;
+  await db
+    .prepare(
+      `INSERT INTO meta (key, value, ts) SELECT 'raid_below:' || r.id, ?1, ?2 FROM raids r WHERE r.status = 'active' AND r.chat_id = ?3 AND r.message_id < ?4
+         AND NOT EXISTS (SELECT 1 FROM meta b WHERE b.key = 'raid_below:' || r.id AND CAST(b.value AS INTEGER) > r.message_id)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts`,
+    )
+    .bind(String(messageId), now, chatId, messageId)
+    .run();
+}
+
+/** Buy alerts, welcomes and replies of the bot itself also push the raid card up. */
+export function watchSends(db: D1Database, tg: Telegram): Telegram {
+  tg.onSent = (chatId, id) => messageBelow(db, chatId, id);
+  return tg;
+}
+
+const cardBody = (r: Raid, now: number) => ({
+  chat_id: r.chat_id,
+  text: raidText(r, now),
+  parse_mode: "HTML",
+  link_preview_options: {is_disabled: false, url: r.tweet_url, prefer_small_media: true},
+  reply_markup: raidButtons(r),
+});
+
+/** Moves the card to the bottom like other raid bots: a new one without a sound, then the old one goes. */
+async function moveDown(db: D1Database, tg: Telegram, r: Raid, now: number): Promise<boolean> {
+  const sent = await tg.call<{message_id: number}>("sendMessage", {...cardBody(r, now), disable_notification: true});
+  const id = sent.ok ? sent.result?.message_id : undefined;
+  if (!id) return false; // the old card is still there
+  // Cancelled in the meantime? Then the new card must not stay.
+  const kept = await db.prepare("UPDATE raids SET message_id = ? WHERE id = ? AND status = 'active' AND message_id = ?").bind(id, r.id, r.message_id).run();
+  await tg.call("deleteMessage", {chat_id: r.chat_id, message_id: kept.meta?.changes ? r.message_id : id});
+  return true;
+}
+
 async function render(tg: Telegram, r: Raid, now: number) {
   if (!r.message_id) return;
   await tg.call("editMessageText", {
@@ -344,8 +385,11 @@ export async function startRaid(db: D1Database, tg: Telegram, chatId: string, re
 }
 
 async function finish(db: D1Database, tg: Telegram, r: Raid, status: Raid["status"], now: number) {
-  const done: Raid = {...r, status, updated_at: now};
   await db.prepare("UPDATE raids SET status = ?, updated_at = ? WHERE id = ?").bind(status, now, r.id).run();
+  // The card may have moved down since `r` was read.
+  r = {...r, message_id: (await db.prepare("SELECT message_id FROM raids WHERE id = ?").bind(r.id).first<{message_id: number | null}>())?.message_id ?? r.message_id};
+  const done: Raid = {...r, status, updated_at: now};
+  await db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?)").bind(`raid_below:${r.id}`, `raid_moved:${r.id}`, `raid_tick:${r.id}`).run();
   if (r.lock) await unlockChat(tg, r.chat_id, r.saved_perms);
   await render(tg, done, now);
   const msg =
@@ -376,6 +420,14 @@ export async function pollRaids(db: D1Database, tg: Telegram, now = Date.now()):
       await finish(db, tg, next, "done", now);
     } else if (now >= r.ends_at) {
       await finish(db, tg, next, "expired", now);
+    } else if (
+      r.message_id &&
+      Number((await getMeta(db, `raid_below:${r.id}`))?.value ?? 0) > r.message_id &&
+      now - Number((await getMeta(db, `raid_moved:${r.id}`))?.value ?? r.started_at) >= RAID_MOVE_MS &&
+      (await moveDown(db, tg, next, now))
+    ) {
+      await setMeta(db, `raid_moved:${r.id}`, String(now), now);
+      await setMeta(db, `raid_tick:${r.id}`, String(now), now);
     } else {
       // Edit the card when counts changed (or once a minute for the time left), never more than every 30 s.
       const last = Number((await getMeta(db, `raid_tick:${r.id}`))?.value ?? 0);

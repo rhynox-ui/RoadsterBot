@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {addWatch, handleUpdate, type Deps} from "../src/bot";
 import {setMeta} from "../src/db";
-import {activeRaid, bar, fetchCounts, findPost, parseOptions, parseRaid, pollRaids, raidText, type Raid} from "../src/raid";
+import {activeRaid, bar, fetchCounts, findPost, parseOptions, parseRaid, pollRaids, raidText, watchSends, type Raid} from "../src/raid";
 import {runScan} from "../src/scan";
 import {env, fakeClient, fakeTelegram, curveLog, memoryD1} from "./helpers";
 
@@ -412,6 +412,78 @@ test("Cancel raid: admins only, unlocks the chat, and an old button can't cancel
     assert.ok(await activeRaid(db, GROUP));
     await handleUpdate(d, group("/cancelraid"));
     assert.equal(await activeRaid(db, GROUP), null);
+  } finally {
+    x.restore();
+  }
+});
+
+test("a running raid stays at the bottom: moved below new messages, not in a quiet chat, at most every 30 s", async () => {
+  const x = mockX();
+  try {
+    const {d, db, calls} = setup();
+    watchSends(db, d.tg);
+    const cards = () => said(calls).filter((c) => /RAID IN PROGRESS/.test(c.body.text));
+    const msg = (id: number, now: number) => { d.now = now; return handleUpdate(d, {message: {message_id: id, chat: {id: Number(GROUP), type: "supergroup", title: "Roadster"}, from: {id: USER}, text: "gm"}}); };
+    d.now = 0;
+    await handleUpdate(d, group(`/raid ${LINK} 1000 1h`));
+    const first = (await activeRaid(db, GROUP))!.message_id!;
+    assert.equal(cards()[0].body.disable_notification, undefined, "the start is announced");
+    await pollRaids(db, d.tg, 45_000);
+    assert.equal(cards().length, 1, "nothing below: it stays");
+    for (let i = 1; i <= 5; i++) await msg(first + 500 + i, 46_000);
+    await pollRaids(db, d.tg, 60_000);
+    assert.equal(cards().length, 2);
+    assert.equal(cards()[1].body.disable_notification, true);
+    assert.ok(JSON.stringify(cards()[1].body.reply_markup).includes("Cancel raid"));
+    assert.ok(gone(calls).includes(first), "the old card is removed");
+    // Fake ids are small, so give the moved card the id Telegram would.
+    await db.prepare("UPDATE raids SET message_id = 5000").run();
+    await pollRaids(db, d.tg, 100_000);
+    assert.equal(cards().length, 2, "quiet again");
+    await msg(5001, 101_000);
+    await pollRaids(db, d.tg, 102_000);
+    assert.equal(cards().length, 3);
+    await db.prepare("UPDATE raids SET message_id = 6000").run();
+    await msg(6001, 103_000);
+    await pollRaids(db, d.tg, 117_000);
+    assert.equal(cards().length, 3, "not again within 30 s");
+    await pollRaids(db, d.tg, 133_000);
+    assert.equal(cards().length, 4);
+    // The bot's own buy alerts count too.
+    const now = (await activeRaid(db, GROUP))!.message_id!;
+    await d.tg.sendAlert(GROUP, "buy", undefined);
+    assert.ok(Number((await db.prepare("SELECT value FROM meta WHERE key LIKE 'raid_below:%'").first<{value: string}>())!.value) > now);
+    // The end is written on the newest card, and nothing moves afterwards.
+    await handleUpdate(d, group("/endraid"));
+    assert.equal(calls.filter((c) => c.method === "editMessageText").at(-1)!.body.message_id, now);
+    await msg(9001, 200_000);
+    await pollRaids(db, d.tg, 300_000);
+    assert.equal(cards().length, 4);
+    assert.equal(await db.prepare("SELECT 1 AS n FROM meta WHERE key LIKE 'raid_below:%'").first(), null);
+  } finally {
+    x.restore();
+  }
+});
+
+test("moving the card: cancelled at that moment leaves no live card; when posting fails the old card stays", async () => {
+  const x = mockX();
+  try {
+    for (const how of ["cancel", "fail"]) {
+      const db = memoryD1();
+      let armed = false;
+      const {tg, calls} = fakeTelegram({admins: [ADMIN], fail: (m) => (armed && how === "fail" && m === "sendMessage" ? {ok: false, error_code: 400, description: "no"} : null)});
+      const d = {env: env(db), db, tg, client: fakeClient({curves: [ROADSTER]}).client, now: 0} as Deps;
+      await handleUpdate(d, group(`/raid ${LINK} 1000 1h`));
+      const card = (await activeRaid(db, GROUP))!.message_id!;
+      await handleUpdate(d, {message: {message_id: 900, chat: {id: Number(GROUP), type: "supergroup"}, from: {id: USER}, text: "gm"}});
+      armed = true;
+      if (how === "cancel") tg.onSent = async () => void (await db.prepare("UPDATE raids SET status = 'ended'").run());
+      await pollRaids(db, tg, 40_000);
+      const posted = 100 + calls.findIndex((c) => c.body.disable_notification) + 1;
+      const removed = gone(calls).filter((i) => i > 100);
+      if (how === "cancel") assert.deepEqual(removed, [posted], "the new card goes");
+      else assert.deepEqual([removed, (await activeRaid(db, GROUP))!.message_id], [[], card]);
+    }
   } finally {
     x.restore();
   }

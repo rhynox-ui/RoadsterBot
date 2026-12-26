@@ -14,6 +14,9 @@ export class Telegram {
   // so the default calls the global fetch directly.
   constructor(private token: string, private f: Fetch = (input, init) => fetch(input, init)) {}
 
+  /** Told about every message the bot posts, so a running raid knows something is below its card (raid.ts). */
+  onSent?: (chatId: string, messageId: number) => Promise<unknown>;
+
   async call<T = unknown>(method: string, body: Record<string, unknown>): Promise<TgResult<T>> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let res: TgResult<T>;
@@ -33,6 +36,8 @@ export class Telegram {
         await new Promise((r) => setTimeout(r, wait * 1000));
         continue;
       }
+      const id = method.startsWith("send") && res.ok ? (res.result as {message_id?: number} | undefined)?.message_id : undefined;
+      if (id && this.onSent) await this.onSent(String(body.chat_id), id).catch(() => undefined);
       return res;
     }
     return {ok: false, description: "retry failed"};
