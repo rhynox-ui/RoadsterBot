@@ -10,10 +10,10 @@ const ev = (x: object = {}) => ({id: 1, name: "Daily tournament", city: "Dubai",
 const past = (x: object = {}) => ({id: 9, name: "Weekly tournament", free: false, prize: null, ends: T - 1300, winners: [{place: 1, username: "driver5", points: 700, prize: "1600000000000000000000"}], ...x});
 const OLD_WEEK = {id: 5, ended: NOW - 3 * 86_400_000, top: [{name: "Nova", points: 60}]};
 
-function setup(o: {records?: object[]; week?: object; events?: object[]; past?: object[]; admins?: number[]; fail?: any} = {}) {
+function setup(o: {records?: object[]; week?: object; events?: object[]; past?: object[]; admins?: number[]; fail?: any; drivers?: object[]; news?: object} = {}) {
   const db = memoryD1();
   const {tg, calls} = fakeTelegram({admins: o.admins ?? [], fail: (m, b) => (m === "getChat" && b.chat_id === "@Roadstarcore" ? {ok: true, result: {id: Number(HOME)}} : o.fail?.(m, b))});
-  const m = mockFetch({"/api/news": {records: o.records ?? [], week: o.week ?? OLD_WEEK}, "/api/tournament": {events: o.events ?? [], past: o.past ?? []}});
+  const m = mockFetch({"/api/news": {records: o.records ?? [], week: o.week ?? OLD_WEEK, ...o.news}, "/api/tournament": {events: o.events ?? [], past: o.past ?? []}, "/api/leaderboard": o.drivers ? {entries: o.drivers, totals: {}} : {}});
   const d: Deps = {env: env(db), db, tg, client: fakeClient({}).client, now: NOW};
   return {db, tg, d, run: (at = NOW) => newsCron({db, tg}, at), posts: () => calls.filter((c) => c.method === "sendMessage").map((c) => c.body), ...m};
 }
@@ -99,4 +99,47 @@ test("a refused post isn't tried every minute, a busy Telegram is", async () => 
       assert.equal(s.posts().length, tries);
     } finally { s.restore(); }
   }
+});
+
+test("new Story chapters are told once, in the two days after they open", () => {
+  const story = {at: NOW - 1000, from: 2, to: 5, title: "The Last Run", missions: 24};
+  const job = {day: 20813, began: NOW - 3_600_000, city: "Dubai", brief: "Pick up <8> bags.", top: [{name: "Nova<", timeMs: 94_404}]};
+  const posts = (x: object, now = NOW) => newsPosts({records: [], week: OLD_WEEK, ...x} as any, null, now);
+  assert.deepEqual(posts({story, job}).map((p) => p.key), ["news:story:5"]);
+  assert.match(posts({story})[0].text, /chapters 2 to 5 are open!\n24 new missions/);
+  assert.match(posts({story: {...story, from: 6, to: 6}})[0].text, /chapter 6 is open!/);
+  assert.equal(posts({story: {...story, at: NOW + 1}}).length + posts({story: {...story, at: NOW - 3 * 86_400_000}}).length, 0);
+  assert.deepEqual(posts({}), []); // the website before this update
+});
+
+test("a post every day even when nothing happened, from 9:00 UTC; at once where news was just turned on", async () => {
+  const DAY = 86_400_000, day = Math.floor(NOW / DAY) + 1, at = (h: number) => day * DAY + h * 3_600_000;
+  const drivers = [{rank: 1, username: "<Zed>", totalPoints: 7009.4}, {rank: 2, username: "Nova", totalPoints: 0}];
+  const s = setup({drivers, admins: [7], news: {job: {day, began: at(0), city: "Dubai", brief: "Get <8> bags.", top: [{name: "Nova", timeMs: 94_404}]}}});
+  const turnOn = (now: number) => handleUpdate({...s.d, now}, {message: {message_id: 9, chat: {id: -1005, type: "supergroup"}, from: {id: 7}, text: "/gamenews on"}} as any);
+  try {
+    await s.run(at(3));
+    assert.equal(s.posts().length, 0, "not in the night");
+    await turnOn(at(4));
+    assert.match(s.posts()[0].text, /The first one comes in a minute/);
+    await s.run(at(4) + 60_000); await s.run(at(4) + 120_000);
+    assert.deepEqual(s.posts().slice(1).map((p) => p.chat_id), ["-1005"], "only the group that turned it on");
+    const text = s.posts()[1].text;
+    assert.match(text, /🥇 <b>&lt;Zed&gt;<\/b> · 7,009 pts/);
+    assert.doesNotMatch(text, /Nova<\/b> · 0/);
+    assert.match(text, /Most Wanted<\/b> is in Dubai: Get &lt;8&gt; bags\.\nYesterday's quickest:\n🥇 <b>Nova<\/b> · 1:34\.40/);
+    await s.run(at(9)); await s.run(at(9) + 60_000); await s.run(at(20));
+    assert.deepEqual(s.posts().slice(2).map((p) => p.chat_id), [HOME], "once a day in each");
+    await turnOn(at(21));
+    assert.doesNotMatch(s.posts().at(-1)!.text, /first one/);
+    const n = s.posts().length;
+    await s.run(at(33) + 60_000);
+    assert.equal(s.posts().length, n + 2, "again the next day");
+  } finally { s.restore(); }
+});
+
+test("the day's post on the website of before the job, and with an empty board", () => {
+  const [p] = newsPosts({records: [], week: OLD_WEEK} as any, null, NOW, []);
+  assert.match(p.text, /The board is empty/);
+  assert.equal(p.button.url, "https://roadsterx.site/race/");
 });

@@ -7,8 +7,8 @@ export const GAME = "https://roadsterx.site";
 const PER_PAGE = 10;
 const FRESH_MS = 15_000;
 
-interface Driver {rank: number; username: string; totalPoints: number; bestLapMs: number | null; laps: number; distanceKm: number}
-interface FreeBoard {entries: Driver[]; totals: {players: number; points: number; distanceKm: number}}
+export interface Driver {rank: number; username: string; totalPoints: number; bestLapMs: number | null; laps: number; distanceKm: number}
+export interface FreeBoard {entries: Driver[]; totals: {players: number; points: number; distanceKm: number}}
 interface Row {rank: number; username: string; points: number}
 export interface TourEvent {id: number; name: string; city?: string; free: boolean; prize: string | null; live: boolean; phase: string; starts: number; ends: number; opens: number; results: number; entry: string; players: number; minPlayers: number; pot: string; board: Row[]}
 export interface PastEvent {id: number; name: string; free: boolean; prize: string | null; ends: number | null; winners: {place: number; username: string; points: number; prize: string}[]}
@@ -34,7 +34,7 @@ async function load<T>(db: D1Database, key: string, path: string, good: (d: any)
   }
   return have ? {...have, old: true} : null;
 }
-const loadFree = (db: D1Database, now: number) => load<FreeBoard>(db, "lb:free", "/api/leaderboard?limit=100", (d) => Array.isArray(d?.entries) && !!d.totals, now);
+export const loadFree = (db: D1Database, now: number) => load<FreeBoard>(db, "lb:free", "/api/leaderboard?limit=100", (d) => Array.isArray(d?.entries) && !!d.totals, now);
 export const loadTour = (db: D1Database, now: number) => load<TourBoard>(db, "lb:tour", "/api/tournament", (d) => Array.isArray(d?.events) && Array.isArray(d?.past), now);
 
 const num = (n: number, digits = 0) => n.toLocaleString("en-US", {maximumFractionDigits: digits});

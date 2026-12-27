@@ -79,7 +79,7 @@ reply to a message), list them with `/filters` and remove them with `/stopfilter
 
 **Stickers** (anyone): `/stickers` links the two Roadster packs (live and normal). The bot makes them once, from the ready uploads on the website.
 
-**Game news** (admins): `/gamenews on` or `off`. Posts when someone takes a city's record, one hour before a tournament that has players, when final results are in,
+**Game news** (admins): `/gamenews on` or `off`. Posts when new Story chapters open, yesterday's quickest in the job of the day, when someone takes a city's record, one hour before a tournament that has players, when final results are in,
 and last week's top three. At most 5 posts a day, one a minute, none during a raid. It is on in the project's own group and off everywhere else.
 
 **Trading** (private chat only, off until the `WALLET_SECRET` secret is set)

@@ -408,7 +408,7 @@ export function helpText(): string {
     "<b>Roadster game</b> (anyone can ask)",
     "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
     "/stickers: the Roadster sticker packs",
-    "/gamenews on or off (admins): records, tournaments and winners posted here",
+    "/gamenews on or off (admins): new chapters, records, tournaments and winners posted here",
     "",
     "<b>Replies</b> (anyone can ask)",
     "/ca · /buy · /chart: your token",
@@ -680,7 +680,7 @@ async function onGroup(d: Deps, m: Msg) {
     await say("🛠 Tap below to add your token for the buy bot.", {reply_markup: {inline_keyboard: [[{text: "➡️ Add Token", url: deepLink(bot, "g", chatId)}]]}});
     return;
   }
-  if (c.cmd === "gamenews") return void (await say(await gameNewsCommand(d.db, chatId, c.args[0])));
+  if (c.cmd === "gamenews") return void (await say(await gameNewsCommand(d.db, chatId, c.args[0], d.now)));
   if (c.cmd === "autoraid") {
     const v = (c.args[0] ?? "").toLowerCase();
     if (v !== "on" && v !== "off") return void (await say("Send <code>/autoraid on</code> or <code>/autoraid off</code>: offer a raid when someone posts an X link."));
