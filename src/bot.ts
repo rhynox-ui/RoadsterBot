@@ -9,6 +9,7 @@ import {describe, FIELDS, isField, parseValue, SOURCE_LABEL, type FieldKey} from
 import {checkMessage, getSettings, GUARD_COMMANDS, GUARD_NAMES, guardCommand, guardKeyboard, guardMenuText, guardToggle, isGuardCommand, onJoin, onVerifyTap, senderIsAdmin} from "./guard";
 import {onPortalTap, parseVerifyStart, setPortal, startVerify} from "./portal";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
+import {gameNewsCommand} from "./news";
 import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, messageBelow, MAX_MINUTES, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions, type RaidRequest} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
@@ -306,7 +307,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "raid", "endraid", "stopraid", "cancelraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "gamenews", "raid", "endraid", "stopraid", "cancelraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -404,6 +405,7 @@ export function helpText(): string {
     "",
     "<b>Roadster game</b> (anyone can ask)",
     "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
+    "/gamenews on or off (admins): records, tournaments and winners posted here",
     "",
     "<b>Replies</b> (anyone can ask)",
     "/ca · /buy · /chart: your token",
@@ -669,6 +671,7 @@ async function onGroup(d: Deps, m: Msg) {
     await say("🛠 Tap below to add your token for the buy bot.", {reply_markup: {inline_keyboard: [[{text: "➡️ Add Token", url: deepLink(bot, "g", chatId)}]]}});
     return;
   }
+  if (c.cmd === "gamenews") return void (await say(await gameNewsCommand(d.db, chatId, c.args[0])));
   if (c.cmd === "autoraid") {
     const v = (c.args[0] ?? "").toLowerCase();
     if (v !== "on" && v !== "off") return void (await say("Send <code>/autoraid on</code> or <code>/autoraid off</code>: offer a raid when someone posts an X link."));

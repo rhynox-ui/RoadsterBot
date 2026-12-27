@@ -10,8 +10,8 @@ const FRESH_MS = 15_000;
 interface Driver {rank: number; username: string; totalPoints: number; bestLapMs: number | null; laps: number; distanceKm: number}
 interface FreeBoard {entries: Driver[]; totals: {players: number; points: number; distanceKm: number}}
 interface Row {rank: number; username: string; points: number}
-interface TourEvent {id: number; name: string; free: boolean; prize: string | null; live: boolean; phase: string; starts: number; ends: number; opens: number; results: number; entry: string; players: number; minPlayers: number; pot: string; board: Row[]}
-interface PastEvent {id: number; name: string; free: boolean; prize: string | null; ends: number | null; winners: {place: number; username: string; points: number; prize: string}[]}
+export interface TourEvent {id: number; name: string; city?: string; free: boolean; prize: string | null; live: boolean; phase: string; starts: number; ends: number; opens: number; results: number; entry: string; players: number; minPlayers: number; pot: string; board: Row[]}
+export interface PastEvent {id: number; name: string; free: boolean; prize: string | null; ends: number | null; winners: {place: number; username: string; points: number; prize: string}[]}
 interface TourBoard {events: TourEvent[]; past: PastEvent[]}
 
 interface Loaded<T> {data: T; at: number; old: boolean}
@@ -35,10 +35,10 @@ async function load<T>(db: D1Database, key: string, path: string, good: (d: any)
   return have ? {...have, old: true} : null;
 }
 const loadFree = (db: D1Database, now: number) => load<FreeBoard>(db, "lb:free", "/api/leaderboard?limit=100", (d) => Array.isArray(d?.entries) && !!d.totals, now);
-const loadTour = (db: D1Database, now: number) => load<TourBoard>(db, "lb:tour", "/api/tournament", (d) => Array.isArray(d?.events) && Array.isArray(d?.past), now);
+export const loadTour = (db: D1Database, now: number) => load<TourBoard>(db, "lb:tour", "/api/tournament", (d) => Array.isArray(d?.events) && Array.isArray(d?.past), now);
 
 const num = (n: number, digits = 0) => n.toLocaleString("en-US", {maximumFractionDigits: digits});
-const place = (n: number) => ["🥇", "🥈", "🥉"][n - 1] ?? `<b>${n}.</b>`;
+export const place = (n: number) => ["🥇", "🥈", "🥉"][n - 1] ?? `<b>${n}.</b>`;
 /** 94404 → 1:34.40 */
 export const lapTime = (ms: number) => {
   const c = Math.round(ms / 10);
@@ -49,7 +49,7 @@ export const left = (s: number) => {
   if (m >= 1440) return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
   return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
 };
-const core = (wei: string) => `${num(Number(BigInt(wei)) / 1e18, 2)} CORE`;
+export const core = (wei: string) => `${num(Number(BigInt(wei)) / 1e18, 2)} CORE`;
 const details = (e: Driver) => [`${num(e.distanceKm, 1)} km`, `${num(e.laps)} ${e.laps === 1 ? "lap" : "laps"}`, ...(e.bestLapMs ? [`best lap ${lapTime(e.bestLapMs)}`] : [])].join(" · ");
 const oldNote = (l: Loaded<unknown>, now: number) => (l.old ? [`<i>The website didn't answer. These are from ${left((now - l.at) / 1000)} ago.</i>`, ""] : []);
 

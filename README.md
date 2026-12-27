@@ -77,6 +77,9 @@ reply to a message), list them with `/filters` and remove them with `/stopfilter
 **Game leaderboard** (anyone can ask): `/leaderboard` shows the Roadster game's top drivers with buttons for free mode and tournaments,
 `/leaderboard tournament` opens the tournaments, `/leaderboard name` shows one driver. It reads the website's public numbers.
 
+**Game news** (admins): `/gamenews on` or `off`. Posts when someone takes a city's record, one hour before a tournament that has players, when final results are in,
+and last week's top three. At most 5 posts a day, one a minute, none during a raid. It is on in the project's own group and off everywhere else.
+
 **Trading** (private chat only, off until the `WALLET_SECRET` secret is set)
 
 - `/start` opens trading. `/trade`, or just send a token address, its memeko / explorer / chart link or `$TICKER`: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
