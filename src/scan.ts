@@ -12,6 +12,7 @@ import {webhookToken, type Telegram} from "./telegram";
 import {GROUP_COMMANDS, RESERVED} from "./bot";
 import {deleteDue, guardCron} from "./guard";
 import {newsCron} from "./news";
+import {stickerCron} from "./stickers";
 import {pollRaids, RAID_POLL_MS} from "./raid";
 import {syncAllMenus} from "./replies";
 
@@ -355,6 +356,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     const tradeJob = tradeCron({env: d.env, db: d.db, tg: d.tg, client: d.client}).catch((e) => console.log("trade cron", String((e as Error)?.message ?? e).slice(0, 200)));
     // Game news is small and beside everything else too.
     const newsJob = newsCron({db: d.db, tg: d.tg}).catch((e) => console.log("news", String((e as Error)?.message ?? e).slice(0, 200)));
+    const stickerJob = stickerCron({db: d.db, tg: d.tg}).catch((e) => console.log("stickers", String((e as Error)?.message ?? e).slice(0, 200)));
     while (Date.now() - started < budgetMs) {
       const t0 = Date.now();
       try {
@@ -379,7 +381,7 @@ export async function runScan(d: ScanDeps, budgetMs = 50_000, pollMs = 4_000): P
     }
     if (raidJob) await raidJob;
     if (guardJob) await guardJob;
-    await Promise.race([Promise.all([tradeJob, newsJob]), new Promise((r) => setTimeout(r, 3_000))]);
+    await Promise.race([Promise.all([tradeJob, newsJob, stickerJob]), new Promise((r) => setTimeout(r, 3_000))]);
   } finally {
     await releaseLock(d.db, "scan");
   }

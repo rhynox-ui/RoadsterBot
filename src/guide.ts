@@ -238,6 +238,7 @@ export const GUIDE: GuidePage[] = [
       "Your alert buttons too: a button called Website answers to /website.",
       "",
       "/leaderboard: top drivers in the Roadster game, free mode and tournaments",
+      "/stickers: the Roadster sticker packs",
       "<code>/gamenews on</code> or <code>off</code> (admins): city records, tournaments starting, winners and the week's top drivers. At most 5 posts a day, never during a raid",
       "",
       "<b>Add your own</b> (admins)",

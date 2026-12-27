@@ -10,6 +10,7 @@ import {checkMessage, getSettings, GUARD_COMMANDS, GUARD_NAMES, guardCommand, gu
 import {onPortalTap, parseVerifyStart, setPortal, startVerify} from "./portal";
 import {freeView, leaderboardView, tourView} from "./leaderboard";
 import {gameNewsCommand} from "./news";
+import {stickersView} from "./stickers";
 import {activeRaid, chatRaidDefaults, endRaid, fetchCounts, findPost, hasTime, messageBelow, MAX_MINUTES, offerButtons, offerText, optionsText, parseOptions, parseRaid, startRaid, type RaidOptions, type RaidRequest} from "./raid";
 import {answerQuick, mayAnswer, MAX_FILTERS, MAX_REPLY, parseFilter, quickReplies, slug, syncMenu} from "./replies";
 import {guideMenu, guidePage} from "./guide";
@@ -296,6 +297,7 @@ export const GROUP_COMMANDS = [
   {command: "raid", description: "Start a raid on an X post"},
   {command: "endraid", description: "Cancel the raid"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
+  {command: "stickers", description: "Roadster sticker packs"},
   {command: "filter", description: "Add a reply, like /website"},
   {command: "filters", description: "All replies here"},
   ...GUARD_COMMANDS,
@@ -307,7 +309,7 @@ export const GROUP_COMMANDS = [
 ];
 
 /** Commands of the bot itself: a quick reply can't take these names. */
-export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "gamenews", "raid", "endraid", "stopraid", "cancelraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
+export const RESERVED: ReadonlySet<string> = new Set(["add", "start", "settings", "list", "remove", "help", "media", "pause", "resume", "test", "filter", "filters", "stopfilter", "leaderboard", "gamenews", "stickers", "raid", "endraid", "stopraid", "cancelraid", "autoraid", "raidset", "portal", ...GUARD_NAMES, ...Object.keys(COMMAND_FIELD)]);
 
 /**
  * Which tokens a group command is for. The last word can name one ($ROADSTER, the CA or "all");
@@ -405,6 +407,7 @@ export function helpText(): string {
     "",
     "<b>Roadster game</b> (anyone can ask)",
     "/leaderboard: top drivers · /leaderboard tournament · /leaderboard name",
+    "/stickers: the Roadster sticker packs",
     "/gamenews on or off (admins): records, tournaments and winners posted here",
     "",
     "<b>Replies</b> (anyone can ask)",
@@ -624,6 +627,12 @@ async function onGroup(d: Deps, m: Msg) {
     const arg = c?.args[0];
     if (!(await mayAnswer(d.db, chatId, `leaderboard ${(arg ?? "").toLowerCase()}`, now))) return;
     const v = await leaderboardView(d.db, arg, now);
+    await d.tg.send(chatId, v.text, {reply_markup: v.markup, reply_to_message_id: m.message_id});
+    return;
+  }
+  if (c?.cmd === "stickers") {
+    if (!(await mayAnswer(d.db, chatId, "stickers", d.now ?? Date.now()))) return;
+    const v = await stickersView(d.db);
     await d.tg.send(chatId, v.text, {reply_markup: v.markup, reply_to_message_id: m.message_id});
     return;
   }
@@ -881,6 +890,11 @@ async function onPrivate(d: Deps, m: Msg) {
   }
   if (c?.cmd === "leaderboard") {
     const v = await leaderboardView(d.db, c.args[0], d.now ?? Date.now());
+    await d.tg.send(me, v.text, {reply_markup: v.markup});
+    return;
+  }
+  if (c?.cmd === "stickers") {
+    const v = await stickersView(d.db);
     await d.tg.send(me, v.text, {reply_markup: v.markup});
     return;
   }

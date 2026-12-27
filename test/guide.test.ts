@@ -55,7 +55,7 @@ test("/help shows the topic menu in groups and private; buttons open pages in pl
 });
 
 test("the menu has everyday commands only, every page fits a message, and normal talk gets no reply", async () => {
-  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "filter", "filters", "protect", "protection", "portal", "rules", "warn", "mute", "ban", "pause", "resume", "test", "settings", "help"]);
+  assert.deepEqual(GROUP_COMMANDS.map((c) => c.command), ["add", "remove", "list", "minbuy", "media", "emoji", "sells", "raid", "endraid", "leaderboard", "stickers", "filter", "filters", "protect", "protection", "portal", "rules", "warn", "mute", "ban", "pause", "resume", "test", "settings", "help"]);
   for (const p of GUIDE) assert.ok(p.lines.join("\n").length < 3800, p.key);
   assert.ok(helpText().length < 4096);
   const {d, calls} = setup();

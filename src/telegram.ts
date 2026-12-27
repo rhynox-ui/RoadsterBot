@@ -46,6 +46,17 @@ export class Telegram {
     return this.call("sendMessage", {chat_id: chatId, text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, ...extra});
   }
 
+  /** Sends a ready multipart form; `params` go beside it. */
+  async upload(method: string, params: Record<string, string | number>, form: ArrayBuffer, boundary: string): Promise<TgResult> {
+    try {
+      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      const r = await this.f(`https://api.telegram.org/bot${this.token}/${method}?${q}`, {method: "POST", headers: {"content-type": `multipart/form-data; boundary=${boundary}`}, body: form});
+      return (await r.json()) as TgResult;
+    } catch (e) {
+      return {ok: false, description: String((e as Error)?.message ?? e).replaceAll(this.token, "")};
+    }
+  }
+
   /** Sends with the chat's GIF/video/photo when set; falls back to text if the media fails. */
   async sendAlert(chatId: string, text: string, markup: unknown, media?: {type: string | null; id: string | null}) {
     if (media?.type && media.id) {
