@@ -239,7 +239,7 @@ export const GUIDE: GuidePage[] = [
       "",
       "/leaderboard: top drivers in the Roadster game, free mode and tournaments",
       "/stickers: the Roadster sticker packs",
-      "<code>/gamenews on</code> or <code>off</code> (admins): a post every day, new Story chapters, the job of the day, city records, tournaments starting, winners and the week's top drivers. At most 5 posts a day, never during a raid",
+      "<code>/gamenews on</code> or <code>off</code> (admins): a post every day, new Mission mode chapters, the job of the day, city records, tournaments starting, winners and the week's top drivers. At most 5 posts a day, never during a raid",
       "",
       "<b>Add your own</b> (admins)",
       "<code>/filter website https://roadsterx.site</code>",

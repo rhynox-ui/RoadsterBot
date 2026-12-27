@@ -78,8 +78,8 @@ export function newsPosts(news: GameNews | null, tour: {events: TourEvent[]; pas
     ...(story && now >= story.at && now - story.at < 2 * DAY
       ? [{
           key: `news:story:${story.to}`,
-          text: `🎬 <b>${esc(story.title)}</b>: chapter${story.from < story.to ? `s ${story.from} to ${story.to} are` : ` ${story.to} is`} open!\n${story.missions} new missions, every one with a different goal. New prize paints too.`,
-          button: {text: "🎬 Play the story", url: `${GAME}/race/#story`},
+          text: `🎬 <b>Mission mode · ${esc(story.title)}</b>: chapter${story.from < story.to ? `s ${story.from} to ${story.to} are` : ` ${story.to} is`} open!\n${story.missions} new missions, every one with a different goal. New prize paints too.`,
+          button: {text: "🎬 Play Mission mode", url: `${GAME}/race/#story`},
         }]
       : []),
     ...starts.map((e) => startPost(e, now)),
@@ -125,7 +125,7 @@ export async function gameNewsCommand(db: D1Database, chatId: string, arg: strin
   const v = (arg ?? "").toLowerCase();
   if (v !== "on" && v !== "off") {
     const on = (await getMeta(db, setting(chatId)))?.value ?? ((await getMeta(db, "news:home"))?.value === chatId ? "on" : "off");
-    return `Roadster game news is <b>${on}</b> here.\n<code>/gamenews on</code> or <code>/gamenews off</code>: a post every day, new Story chapters, the job of the day, city records, tournaments starting, winners and the week's top drivers. At most ${MOST_A_DAY} posts a day.`;
+    return `Roadster game news is <b>${on}</b> here.\n<code>/gamenews on</code> or <code>/gamenews off</code>: a post every day, new Mission mode chapters, the job of the day, city records, tournaments starting, winners and the week's top drivers. At most ${MOST_A_DAY} posts a day.`;
   }
   await setMeta(db, setting(chatId), v, now);
   const had = await db.prepare("SELECT 1 FROM sent WHERE chat_id = ? AND log_key = ?").bind(chatId, `news:day:${Math.floor(now / DAY)}`).first();
