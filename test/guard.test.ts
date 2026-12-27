@@ -121,6 +121,15 @@ test("a link never leads to a ban, also with a scam line and /warnaction ban", a
   assert.equal(did(calls, "restrictChatMember").length, 3);
 });
 
+test("X (Twitter) links are normal to post", async () => {
+  const {d, calls} = setup();
+  await saveSettings(d.db, GROUP, {antilink: true});
+  for (const text of ["https://x.com/Roadcoredao/status/1?s=46&t=abc", "x.com/i/spaces/1", "https://twitter.com/a/status/2", "https://mobile.twitter.com/a", "https://www.x.com/a", "https://fxtwitter.com/a/status/2", "like this https://X.com/A/status/3 please"]) await handleUpdate(d, say(USER, text));
+  assert.equal(did(calls, "deleteMessage").length + did(calls, "restrictChatMember").length, 0);
+  for (const text of ["https://fakex.com/a", "https://x.com.scam.xyz/a", "https://x.com/a and scam.xyz"]) await handleUpdate(d, say(USER, text));
+  assert.equal(did(calls, "restrictChatMember").length, 3);
+});
+
 test("our own links are never muted: this bot, its sticker packs, the site", async () => {
   const {d, calls} = setup();
   await saveSettings(d.db, GROUP, {antilink: true});

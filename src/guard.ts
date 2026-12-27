@@ -204,7 +204,10 @@ export function onlyOwnLinks(m: Msg, bot = ""): boolean {
   return names.length > 0 && names.every((n) => own.includes(n));
 }
 
-export const domainAllowed = (domain: string, allow: string[]) => allow.some((a) => domain === a || domain.endsWith(`.${a}`));
+/** Sites that show X (Twitter) posts with a better preview. Allowed wherever X is. */
+const X_PREVIEWS = ["fxtwitter.com", "vxtwitter.com", "fixupx.com", "fixvx.com"];
+export const domainAllowed = (domain: string, allow: string[]) =>
+  [...allow, ...(allow.includes("x.com") || allow.includes("twitter.com") ? ["x.com", "twitter.com", ...X_PREVIEWS] : [])].some((a) => domain === a || domain.endsWith(`.${a}`));
 
 /** The first blocked word or scam phrase in the text, if any. */
 export function blockedPhrase(text: string, s: GroupSettings): string | null {
