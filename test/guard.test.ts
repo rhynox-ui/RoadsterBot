@@ -101,12 +101,35 @@ test("anti-link deletes links from members, allows the whitelist and admins", as
   await handleUpdate(d, say(ADMIN, "/antilink on"));
   await handleUpdate(d, say(USER, "buy here scam.xyz/now"));
   assert.equal(did(calls, "deleteMessage").length, 1);
+  const [m] = did(calls, "restrictChatMember");
+  assert.equal(m.body.user_id, USER);
+  assert.equal(m.body.until_date, 1000 + 3600, "muted for one hour");
+  assert.match(lastText(calls), /muted for 1h: links aren't allowed/);
   await handleUpdate(d, say(USER, "see https://x.com/Roadcoredao/status/1"));
   await handleUpdate(d, say(ADMIN, "official: other.io"));
   assert.equal(did(calls, "deleteMessage").length, 1, "x.com and admin links stay");
   await handleUpdate(d, say(ADMIN, "/allowlink scam.xyz"));
   await handleUpdate(d, say(USER, "scam.xyz/now"));
   assert.equal(did(calls, "deleteMessage").length, 1, "allowed after /allowlink");
+});
+
+test("a link never leads to a ban, also with a scam line and /warnaction ban", async () => {
+  const {d, calls} = setup();
+  await saveSettings(d.db, GROUP, {antilink: true, antiscam: true, warnLimit: 1, warnAction: "ban"});
+  for (let i = 0; i < 3; i++) await handleUpdate(d, say(USER, "dm me at scam.xyz/now"));
+  assert.equal(did(calls, "banChatMember").length, 0);
+  assert.equal(did(calls, "restrictChatMember").length, 3);
+});
+
+test("our own links are never muted: this bot, its sticker packs, the site", async () => {
+  const {d, calls} = setup();
+  await saveSettings(d.db, GROUP, {antilink: true});
+  await d.db.prepare("INSERT OR REPLACE INTO meta (key, value, ts) VALUES ('bot_username', 'RoadcoreBot', 1)").run();
+  for (const text of ["https://t.me/RoadcoreBot?start=ref_1", "t.me/addstickers/roadster_by_RoadcoreBot", "https://roadsterx.site/race/?live=aaaaaaaaaaaa"]) await handleUpdate(d, say(USER, text));
+  assert.equal(did(calls, "deleteMessage").length, 0);
+  await handleUpdate(d, say(USER, "t.me/addstickers/other_by_FakeBot"));
+  await handleUpdate(d, say(USER, "t.me/RoadcoreBot t.me/RoadcoreBot2"));
+  assert.equal(did(calls, "deleteMessage").length, 2);
 });
 
 test("blocked words and scam phrases are deleted and warned; warn limit mutes", async () => {

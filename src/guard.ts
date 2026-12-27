@@ -194,13 +194,14 @@ export function domainsIn(m: Msg): string[] {
   return [...out];
 }
 
-/** Every t.me link in the message is to this group itself. */
-export function onlyOwnGroup(m: Msg): boolean {
-  const own = String(m.chat?.username ?? "").toLowerCase();
-  if (!own) return false;
-  const all = [m.text ?? m.caption ?? "", ...[...(m.entities ?? []), ...(m.caption_entities ?? [])].map((e: any) => e.url ?? "")].join(" ").toLowerCase();
+/** Every t.me link in the message is our own: this group, this bot or its sticker packs. */
+export function onlyOwnLinks(m: Msg, bot = ""): boolean {
+  const own = [String(m.chat?.username ?? ""), bot].filter(Boolean).map((x) => x.toLowerCase());
+  const packs = bot ? new RegExp(`t\\.me/addstickers/[a-z0-9_]+_by_${bot.toLowerCase()}(?![a-z0-9_])`, "g") : null;
+  if (!own.length) return false;
+  const all = [m.text ?? m.caption ?? "", ...[...(m.entities ?? []), ...(m.caption_entities ?? [])].map((e: any) => e.url ?? "")].join(" ").toLowerCase().replace(packs ?? /$^/, bot ? `t.me/${bot.toLowerCase()}` : "");
   const names = [...all.matchAll(/(?:^|[^a-z0-9.-])t\.me\/([a-z0-9_+]*)/g)].map((x) => x[1]);
-  return names.length > 0 && names.every((n) => n === own);
+  return names.length > 0 && names.every((n) => own.includes(n));
 }
 
 export const domainAllowed = (domain: string, allow: string[]) => allow.some((a) => domain === a || domain.endsWith(`.${a}`));
@@ -372,6 +373,8 @@ export async function onVerifyTap(d: GuardDeps, q: any, userId: number, choice: 
 
 /* ---------- every message: anti-spam ---------- */
 
+const LINK_MUTE_S = 3600; // a link that isn't allowed
+
 /** Checks a message from a non-admin. Returns true if it was removed. */
 export async function checkMessage(d: GuardDeps, m: Msg, s: GroupSettings, edited = false): Promise<boolean> {
   const chatId = String(m.chat.id);
@@ -389,13 +392,24 @@ export async function checkMessage(d: GuardDeps, m: Msg, s: GroupSettings, edite
     }
     return true;
   };
+  // Links first: a link is never a warning, so it can't lead to a ban.
+  if (s.antilink) {
+    const bot = (await getMeta(d.db, "bot_username"))?.value ?? "";
+    const bad = domainsIn(m).find((dom) => !domainAllowed(dom, s.allowDomains) && !(dom === "t.me" && onlyOwnLinks(m, bot)));
+    if (bad) {
+      await del(d, chatId, m.message_id);
+      const r = await mute(d, chatId, u.id, LINK_MUTE_S);
+      if (r.ok) {
+        const n = await say(d, chatId, `🔇 ${mention(u)} is muted for ${durationText(LINK_MUTE_S)}: links aren't allowed here. Ask an admin to share yours.`);
+        await deleteLater(d, chatId, n.result?.message_id, 120);
+      }
+      await log(d, chatId, s, `🧹 Deleted a link to ${esc(bad)} from ${mention(u)}${r.ok ? `, muted for ${durationText(LINK_MUTE_S)}` : ""}.`);
+      return true;
+    }
+  }
   const hit = blockedPhrase(text, s);
   if (hit) return remove(`blocked word "${hit}"`, true);
   if (s.antiforward && (m.forward_origin || m.forward_from || m.forward_from_chat)) return remove("forwarded message");
-  if (s.antilink) {
-    const bad = domainsIn(m).find((dom) => !domainAllowed(dom, s.allowDomains) && !(dom === "t.me" && onlyOwnGroup(m)));
-    if (bad) return remove(`link to ${bad}`);
-  }
   if (s.flood > 0 && !edited) {
     const now = d.now ?? Date.now();
     const row = await d.db.prepare("SELECT window_start, count FROM flood WHERE chat_id = ? AND user_id = ?").bind(chatId, String(u.id)).first<{window_start: number; count: number}>();
@@ -463,7 +477,7 @@ function protectionText(s: GroupSettings): string {
     "🛡 <b>Protection</b>",
     `${on(s.verify)} Join check (${s.verifyMinutes} min) · ${on(s.antibot)} Block bots added by members`,
     `${on(s.welcome)} Welcome${s.welcomeStay ? ` (newest only, for ${durationText(s.welcomeStay)})` : ""}`,
-    `${on(s.antilink)} Anti-link (allowed: ${s.allowDomains.map(esc).join(", ") || "none"})`,
+    `${on(s.antilink)} Anti-link: deleted, muted 1h (allowed: ${s.allowDomains.map(esc).join(", ") || "none"})`,
     `${on(s.antiscam)} Anti-scam · ${on(s.antiforward)} Anti-forward · ${on(s.cleanService)} Clean join/left`,
     `${s.flood ? "✅" : "❌"} Flood limit${s.flood ? `: ${s.flood} messages / 10s` : ""}`,
     `⚠️ Warnings: ${s.warnLimit} → ${s.warnAction}`,
