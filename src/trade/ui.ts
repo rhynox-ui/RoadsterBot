@@ -1,6 +1,6 @@
 // Texts and buttons for trading. Every button carries the full choice (token, side, amount, slippage), so a trade does
 // exactly what its own card says, also on an older card.
-import {formatUnits} from "viem";
+import {formatUnits, parseUnits} from "viem";
 import {addressUrl, txUrl} from "../chain";
 import {amount, esc, money, short} from "../format";
 import type {Info} from "./info";
@@ -134,7 +134,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
       [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
       [{text: `${buy ? "🟢 BUY" : "🔴 SELL"} — ${s.amt ? `${s.amt}${buy ? " CORE" : "%"} ` : ""}${sym}`, callback_data: pack("g", s)}],
       [{text: "📈 Chart / Dex", url: i.memeko ? `${site}/token/${i.address}/` : `https://www.geckoterminal.com/core/tokens/${i.address}`}, {text: "🔄 Refresh", callback_data: pack("r", s)}],
-      [{text: "📊 PnL", callback_data: pack("p", s)}, MENU_BTN],
+      [{text: "📊 PnL", callback_data: pack("p", s)}, ...(has ? [{text: "📤 Withdraw", callback_data: `t:wc:${i.address.toLowerCase().slice(2)}:${s.w}`}] : []), MENU_BTN],
     ],
   };
 }
@@ -180,7 +180,7 @@ export const HELP = [
   "3️⃣ Pick an amount, then tap 🟢 <b>BUY</b>",
   "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
   "",
-  "📤 Withdraw sends your CORE to any wallet.",
+  "📤 Withdraw sends your CORE or any token to any wallet.",
   "👛 Wallet → ➕ New wallet: have up to 5 wallets, and tap one to trade with it.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
@@ -255,8 +255,8 @@ export function resultText(t: Trade): string {
   const sym = esc(t.symbol.slice(0, 16));
   const n = `${amount(n18(BigInt(t.tokens), t.decimals))} ${sym}`;
   const fee = BigInt(t.fee);
-  if (t.status === "failed") return `❌ <b>${t.side === "withdraw" ? "Not sent" : `${t.side === "buy" ? "Buy" : "Sell"} didn't go through`}</b>\n${t.hash ? "The network turned it down. Only the small network fee was used. The price may have moved: try again or raise the slippage." : "Nothing was traded. Please try again."}${link(t.hash)}`;
-  if (t.side === "withdraw") return `✅ <b>Sent ${core(BigInt(t.core))}</b>\nTo: <code>${esc(t.route)}</code>${link(t.hash)}`;
+  if (t.status === "failed") return `❌ <b>${t.side === "withdraw" ? "Not sent" : `${t.side === "buy" ? "Buy" : "Sell"} didn't go through`}</b>\n${t.hash ? "The network turned it down. Only the small network fee was used." : ""}${t.hash && t.side !== "withdraw" ? " The price may have moved: try again or raise the slippage." : ""}${t.hash ? "" : `Nothing was ${t.side === "withdraw" ? "sent" : "traded"}. Please try again.`}${link(t.hash)}`;
+  if (t.side === "withdraw") return `✅ <b>Sent ${t.token ? n : core(BigInt(t.core))}</b>\nTo: <code>${esc(t.route)}</code>${link(t.hash)}`;
   if (t.side === "buy") return `✅ <b>Bought ${n}</b>\n💳 Spent: ${core(BigInt(t.core))} on ${esc(t.route)}${link(t.hash)}`;
   return `✅ <b>Sold ${n}</b>\n💰 Received: ${core(BigInt(t.core) - fee)} on ${esc(t.route)}${link(t.hash)}`;
 }
@@ -306,7 +306,43 @@ export const positionsButtons = (hs: Holding[], slip: number, w: number): Markup
   ],
 });
 
-export const withdrawText = (max: bigint, to: string, from = "") => `📤 <b>Withdraw CORE</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${core(max)}</b>.\n\nPick how much, or send me a number:`;
-export const WITHDRAW: Markup = {inline_keyboard: [[25, 50, 100].map((v) => ({text: v === 100 ? "All" : `${v}%`, callback_data: `t:wa:${v}`})), [{text: "Cancel", callback_data: "t:menu"}]]};
-export const confirmText = (a: bigint, to: string, from = "") => `📤 <b>Send ${n18(a)} CORE?</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
+/** What can be sent out: CORE, or a token. */
+export interface Coin {
+  /** "" = CORE. */
+  token: string;
+  symbol: string;
+  decimals: number;
+  /** Most that can be sent now. */
+  max: bigint;
+}
+export const CORE_COIN = {token: "", symbol: "CORE", decimals: 18};
+const symOf = (c: Pick<Coin, "symbol">) => esc(c.symbol.slice(0, 16));
+/** Every digit, for a screen where somebody agrees to an exact amount: "1,150,000.5". */
+export const exact = (v: bigint, decimals: number) => {
+  const [a, b] = formatUnits(v, decimals).split(".");
+  return a.replace(/\B(?=(\d{3})+$)/g, ",") + (b ? `.${b}` : "");
+};
+/** "1,500.5", "1500.5 ROADSTER" or "30%" of `max`. Null when it isn't an amount this coin can have. */
+export function typedAmount(text: string, c: Coin): bigint | null {
+  const v = text.trim().replace(/,/g, "");
+  const part = /^(\d{1,3}(?:\.\d{1,2})?)\s*%$/.exec(v);
+  if (part) return Number(part[1]) > 0 && Number(part[1]) <= 100 ? (c.max * BigInt(Math.round(Number(part[1]) * 100))) / 10_000n : null;
+  const m = /^(\d{1,40})(?:\.(\d{1,40}))?(?:\s*\$?(\S+))?$/.exec(v);
+  if (!m || (m[2] ?? "").length > c.decimals || (m[3] && m[3].toLowerCase() !== c.symbol.toLowerCase().replace(/^\$/, ""))) return null;
+  const n = parseUnits(`${m[1]}.${m[2] ?? "0"}`, c.decimals);
+  return n > 0n ? n : null;
+}
+export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`;
+export const pickButtons = (cs: Coin[], w: number): Markup => ({
+  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), [{text: "Cancel", callback_data: "t:menu"}]],
+});
+export const withdrawText = (c: Coin, to: string, from = "") =>
+  `📤 <b>Withdraw ${symOf(c)}</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${amount(n18(c.max, c.decimals))} ${symOf(c)}</b>.\n\nPick how much, or tap ✏️ Custom:`;
+export const WITHDRAW: Markup = {
+  inline_keyboard: [
+    [...[25, 50, 100].map((v) => ({text: v === 100 ? "100% (Max)" : `${v}%`, callback_data: `t:wa:${v}`}))],
+    [{text: "✏️ Custom", callback_data: "t:wx"}, {text: "Cancel", callback_data: "t:menu"}],
+  ],
+};
+export const confirmText = (c: Coin, a: bigint, to: string, from = "") => `📤 <b>Send ${exact(a, c.decimals)} ${symOf(c)}?</b>\n${from ? `From: <b>${from}</b>\n` : ""}${c.token ? `Token: <code>${c.token}</code>\n` : ""}To: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
 export {short};

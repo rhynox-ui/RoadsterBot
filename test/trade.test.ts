@@ -10,7 +10,7 @@ import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
 import {ensureTradeTables, position, setPending, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
-import {cleanAmount, pack, unpack} from "../src/trade/ui";
+import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
 import {env, fakeClient, fakeTelegram, memoryD1, mockFetch} from "./helpers";
@@ -25,7 +25,7 @@ const E18 = 10n ** 18n;
 const SECRET = "a long random text for the tests only 123456";
 
 /** A tiny Core: one memeko token at 1000 tokens per CORE with a 1% curve fee. Real signed transactions are read and applied. */
-function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint} = {}) {
+function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; mute?: boolean} = {}) {
   const base = fakeClient({tokens: {[TOKEN]: {name: "Roadster", symbol: "ROADSTER", decimals: 18, supply: 10n ** 27n}}, curves: [TOKEN]}).client;
   const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[]};
   const lc = (x: string) => x.toLowerCase();
@@ -93,6 +93,12 @@ function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint} = {}) {
         } else if (lc(tx.to!) === TOKEN) {
           const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
           if (f.functionName === "approve") s.allowed.set(from, f.args[1]);
+          if (f.functionName === "transfer" && !o.mute) {
+            assert.ok((s.tokens.get(from) ?? 0n) >= f.args[1]);
+            add(s.tokens, from, -f.args[1]);
+            add(s.tokens, f.args[0], f.args[1]);
+            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(f.args[0])], data: data(f.args[1])});
+          }
         }
       }
       s.receipts.set(hash, {status: fail ? "reverted" : "success", logs});
@@ -113,11 +119,13 @@ function setup(o: Parameters<typeof fakeCore>[0] & {off?: boolean; fail?: (m: st
   const tap = (data: string, extra: any = {}) => handleUpdate(d, {callback_query: {id: `q${++n}`, from: {id: USER}, data, message: {message_id: 9, chat: {id: USER, type: "private"}, photo: [1]}, ...extra}});
   const wallet = async (id = USER) => (await db.prepare("SELECT address FROM trade_users WHERE user_id = ?").bind(String(id)).first<{address: string}>())?.address.toLowerCase();
   const texts = () => calls.filter((c) => c.method !== "answerCallbackQuery").map((c) => String(c.body.text ?? c.body.caption ?? ""));
+  /** Taps the newest "Yes, send it". */
+  const yes = () => tap(/t:wok:[0-9a-f]{8}/.exec(JSON.stringify(calls.filter((c) => /t:wok/.test(JSON.stringify(c.body))).at(-1)!.body))![0]);
   const fund = async (v: string) => {
     await say("/trade");
     core.s.core.set((await wallet())!, parseEther(v));
   };
-  return {d, db, calls, s: core.s, say, tap, wallet, texts, fund, web, trades: async () => (await db.prepare("SELECT * FROM trades ORDER BY id").all<Trade>()).results};
+  return {d, db, calls, s: core.s, say, tap, yes, wallet, texts, fund, web, trades: async () => (await db.prepare("SELECT * FROM trades ORDER BY id").all<Trade>()).results};
 }
 const st = (side: "b" | "s", amt: string, slip = 500, w = 1) => ({token: TOKEN, side, amt, slip, w});
 
@@ -279,14 +287,15 @@ test("withdraw asks for the address, the amount and a yes; bad addresses are ref
   try {
     await x.fund("100");
     await x.tap("t:wd");
+    await x.tap("t:wc:core:1");
     for (const bad of ["hello", (await x.wallet())!, `0x${"0".repeat(40)}`, TOKEN]) await x.say(bad);
     assert.equal(x.s.sent.length, 0);
     await x.say(to);
     await x.say("40");
     assert.equal(x.s.sent.length, 0, "not before the yes");
-    await x.tap("t:wok");
+    await x.yes();
     assert.equal(x.s.core.get(to), 40n * E18);
-    await x.tap("t:wok");
+    await x.yes();
     assert.equal(x.s.core.get(to), 40n * E18, "the same yes works once");
     assert.equal(x.s.core.get(FEE_WALLET), undefined, "no fee on withdrawals");
   } finally {
@@ -390,7 +399,7 @@ test("/start opens trading first; setup links behind /start still work; the menu
     assert.match(x.texts().at(-1)!, /Roadster Trade/);
     assert.match(JSON.stringify(x.calls.at(-1)!.body), /Buy.*Positions.*Wallet.*Settings.*Withdraw.*Export key.*Group bot.*Help/);
     // Every button of the menu leads somewhere, and the group side has a way back.
-    for (const [b, want] of [["t:buy", /token address/], ["t:pos", /Your positions/], ["t:wal", /Your trading wallet/], ["t:set", /Slippage: <b>5%/], ["t:sl:1000", /Slippage: <b>10%/], ["t:wd", /Withdraw CORE/], ["t:key", /Show your private key/], ["t:help", /How to trade/], ["t:menu", /Roadster Trade/]] as const) {
+    for (const [b, want] of [["t:buy", /token address/], ["t:pos", /Your positions/], ["t:wal", /Your trading wallet/], ["t:set", /Slippage: <b>5%/], ["t:sl:1000", /Slippage: <b>10%/], ["t:wd", /What do you want to send/], ["t:key", /Show your private key/], ["t:help", /How to trade/], ["t:menu", /Roadster Trade/]] as const) {
       await x.tap(b);
       assert.match(x.texts().filter(Boolean).at(-1)!, want, b);
     }
@@ -750,23 +759,25 @@ test("withdraw leaves the wallet it was asked for, also when another is picked m
     const one = (await x.wallet())!;
     const [two] = await listed(x);
     await x.tap("t:wd");
+    await x.tap("t:wc:core:1");
     assert.match(x.texts().at(-1)!, /from Wallet 1/);
     await x.tap("t:to:2");
     await x.say("40");
     assert.match(x.texts().at(-1)!, /From: <b>Wallet 1/);
-    await x.tap("t:wok");
+    await x.yes();
     assert.equal(x.s.core.get(two), 40n * E18);
     await x.tap("t:wu:2");
     await x.tap("t:wd");
+    await x.tap("t:wc:core:2");
     await x.say(to);
     await x.db.prepare("INSERT OR REPLACE INTO trade_active (user_id, n) VALUES (?, 1)").bind(String(USER)).run();
     await x.say("10");
-    await x.tap("t:wok");
+    await x.yes();
     assert.equal(x.s.sent.at(-1).from, two);
     assert.equal(x.s.core.get(to), 10n * E18);
     assert.equal(x.s.core.get(one), 60n * E18);
     // To itself: refused.
-    await x.tap("t:wd");
+    await x.tap("t:wc:core:1");
     await x.tap("t:to:1");
     assert.match(x.texts().at(-1)!, /can't be sent to that address/);
   } finally {
@@ -914,4 +925,128 @@ test("referral: tiny trades have no share, and it is paid from the wallet that t
   } finally {
     x.web.restore();
   }
+});
+
+/* ---------- withdraw tokens ---------- */
+
+const OUT = "0x1234567890123456789012345678901234567890";
+
+test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact yes; the numbers come from the chain", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.tap(pack("g", st("b", "100")));
+    const w = (await x.wallet())!;
+    const had = 98_010n * E18;
+    await x.tap("t:wd");
+    const pick = x.calls.at(-1)!.body;
+    assert.match(JSON.stringify(pick.reply_markup), /CORE · 900.*ROADSTER · 98,010.*Cancel/);
+    await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
+    assert.match(x.texts().at(-1)!, /Withdraw ROADSTER/);
+    for (const bad of ["hello", w, TOKEN]) await x.say(bad);
+    await x.say(OUT);
+    assert.match(x.texts().at(-1)!, /up to <b>98,010 ROADSTER/);
+    assert.deepEqual(x.calls.at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ["25%", "50%", "100% (Max)", "✏️ Custom", "Cancel"]);
+    await x.tap("t:wa:25");
+    assert.match(x.texts().at(-1)!, /Send 24,502\.5 ROADSTER\?/);
+    const sent = x.s.sent.length;
+    assert.equal(x.s.tokens.get(OUT), undefined, "not before the yes");
+    await x.yes();
+    await x.yes();
+    assert.equal(x.s.sent.length, sent + 1, "the same yes works once");
+    assert.equal(x.s.tokens.get(OUT), had / 4n);
+    assert.ok(x.texts().some((t) => /✅ <b>Sent 24,50[23](\.5)? ROADSTER/.test(t)));
+    assert.equal(x.s.core.get(w), 900n * E18, "no CORE left the wallet");
+    // Custom, with a wrong number, too much, then a real one.
+    await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
+    await x.say(OUT);
+    await x.tap("t:wx");
+    assert.match(x.texts().at(-1)!, /Send how much <b>ROADSTER/);
+    for (const bad of ["abc", "0", "-5", "101%", "5 CORE"]) await x.say(bad);
+    assert.match(x.texts().at(-1)!, /Send a number like/);
+    await x.say("99999999");
+    assert.match(x.texts().at(-1)!, /up to 73,507\.5 ROADSTER/);
+    await x.say("1,000.25 ROADSTER");
+    assert.match(x.texts().at(-1)!, /Send 1,000\.25 ROADSTER\?/);
+    // Changing your mind to 100% still works, and only the newest yes counts.
+    const old = /t:wok:[0-9a-f]{8}/.exec(JSON.stringify(x.calls.at(-1)!.body))![0];
+    await x.tap("t:wa:100");
+    await x.tap(old);
+    assert.equal(x.s.tokens.get(w), (had * 3n) / 4n, "an older yes sends nothing");
+    assert.match(x.texts().at(-1)!, /too old/);
+    await x.yes();
+    assert.equal(x.s.tokens.get(w), 0n);
+    assert.equal(x.s.tokens.get(OUT), had);
+    assert.equal(x.s.core.get(FEE_WALLET), E18, "no bot fee on withdrawals");
+    // Sent out isn't sold: no made-up profit or loss.
+    const p = position(await x.trades())!;
+    assert.deepEqual([p.tokens, p.cost, p.realized], [0n, 0n, 0n]);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("withdraw a token to your own other wallet, or one that isn't listed; positions show it there", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.tap("t:wn:2");
+    const [two] = await listed(x);
+    x.s.tokens.set((await x.wallet())!, 500n * E18);
+    await x.tap("t:wd");
+    assert.ok(!/ROADSTER/.test(JSON.stringify(x.calls.at(-1)!.body.reply_markup)));
+    await x.say(OUT);
+    assert.match(x.texts().at(-1)!, /Tap what you want to send first/);
+    await x.say(TOKEN);
+    assert.match(x.texts().at(-1)!, /Withdraw ROADSTER<\/b> from Wallet 1/);
+    await x.tap("t:to:2");
+    await x.say("50%");
+    await x.yes();
+    assert.equal(x.s.tokens.get(two), 250n * E18);
+    await x.tap("t:wu:2");
+    await x.tap("t:pos");
+    assert.match(x.texts().at(-1)!, /Wallet 2[\s\S]*ROADSTER<\/b>: 250/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("withdraw a token: no CORE for the network fee, nothing held, or a token that moves nothing: a clear message", async () => {
+  const x = setup();
+  try {
+    await x.fund("0");
+    await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
+    assert.match(x.texts().at(-1)!, /has no ROADSTER/);
+    x.s.tokens.set((await x.wallet())!, E18);
+    await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
+    assert.match(x.texts().at(-1)!, /needs a little CORE/);
+    assert.equal(x.s.sent.length, 0);
+  } finally {
+    x.web.restore();
+  }
+  for (const o of [{mute: true}, {revert: true}]) {
+    const y = setup(o);
+    try {
+      await y.fund("5");
+      y.s.tokens.set((await y.wallet())!, E18);
+      await y.tap(`t:wc:${TOKEN.slice(2)}:1`);
+      await y.say(OUT);
+      await y.tap("t:wa:100");
+      await y.yes();
+      assert.equal((await y.trades())[0].status, "failed");
+      assert.ok(y.texts().some((t) => /Not sent<\/b>/.test(t) && !/slippage/.test(t)));
+    } finally {
+      y.web.restore();
+    }
+  }
+});
+
+test("typed amounts: exact for any decimals, never rounded up", () => {
+  const c = (decimals: number, max: bigint) => ({token: TOKEN, symbol: "USDT", decimals, max});
+  assert.equal(typedAmount("30,375,816.5", c(18, 1n)), 303758165n * 10n ** 17n);
+  assert.equal(typedAmount("1.5 usdt", c(6, 1n)), 1_500_000n);
+  assert.equal(typedAmount("1.0000001", c(6, 1n)), null, "more digits than the token has");
+  assert.equal(typedAmount("100%", c(6, 1_234_567n)), 1_234_567n);
+  assert.equal(typedAmount("33.33%", c(0, 100n)), 33n);
+  assert.equal(exact(1234567_500000n, 6), "1,234,567.5");
 });

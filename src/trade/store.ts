@@ -214,9 +214,11 @@ export type Pending =
   | {t: "ca"}
   | {t: "amount" | "slippage"; state: string}
   // w: the wallet the CORE leaves from. Missing = wallet 1 (asked before there were more).
-  | {t: "to"; w?: number}
-  | {t: "wamount"; to: string; w?: number}
-  | {t: "wok"; to: string; amount: string; w?: number};
+  // token: what is sent. Missing = CORE. k: on the "Yes" button, so an older question can't send a newer one.
+  | {t: "wtoken"; w?: number}
+  | {t: "to"; token?: string; w?: number}
+  | {t: "wamount"; to: string; token?: string; w?: number}
+  | {t: "wok"; to: string; amount: string; token?: string; w?: number; k?: string};
 
 const PENDING_MS = 10 * 60_000;
 export const setPending = (db: D1Database, id: number, p: Pending, now = Date.now()) => setMeta(db, `tp:${id}`, JSON.stringify(p), now);
@@ -242,7 +244,7 @@ export interface Position {
 
 /** Average-cost profit from the finished trades of one token, oldest first. */
 export function position(trades: Pick<Trade, "side" | "token" | "symbol" | "decimals" | "core" | "tokens" | "fee">[]): Position | null {
-  if (!trades.length) return null;
+  if (!trades.some((t) => t.side !== "withdraw")) return null;
   const p: Position = {token: trades[0].token, symbol: trades[0].symbol, decimals: trades[0].decimals, tokens: 0n, cost: 0n, spent: 0n, received: 0n, realized: 0n};
   for (const t of trades) {
     const core = BigInt(t.core);
@@ -262,6 +264,12 @@ export function position(trades: Pick<Trade, "side" | "token" | "symbol" | "deci
         p.tokens -= known;
         p.cost -= cost;
       }
+    } else if (p.tokens > 0n) {
+      // Sent out: no profit or loss, they just aren't here any more.
+      const gone = n > p.tokens ? p.tokens : n;
+      const cost = (p.cost * gone) / p.tokens;
+      p.tokens -= gone;
+      p.cost -= cost;
     }
   }
   return p;
@@ -271,7 +279,7 @@ export async function positionOf(db: D1Database, user: string, w: number, token:
   return position((await db.prepare("SELECT * FROM trades WHERE user_id = ? AND w = ? AND token = ? AND status = 'done' ORDER BY id").bind(user, w, token.toLowerCase()).all<Trade>()).results ?? []);
 }
 
-/** Tokens traded here with this wallet, newest first. */
-export async function tradedTokens(db: D1Database, user: string, w: number): Promise<string[]> {
-  return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND w = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user, w).all<{token: string}>()).results ?? []).map((r) => r.token);
+/** Tokens the person traded here, newest first. From any of their wallets: they can send tokens from one to another. */
+export async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
+  return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user).all<{token: string}>()).results ?? []).map((r) => r.token);
 }

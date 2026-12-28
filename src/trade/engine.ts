@@ -48,6 +48,7 @@ export const routerAbi = parseAbi([
 ]);
 export const tokenAbi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
+  "function transfer(address to, uint256 amount) returns (bool)",
   "function allowance(address owner, address spender) view returns (uint256)",
   "function balanceOf(address owner) view returns (uint256)",
 ]);
@@ -317,6 +318,26 @@ export async function withdraw(d: TradeDeps, u: TradeUser, o: {req: string; to: 
   return t;
 }
 
+/** What one token transfer may cost at most, so nobody is left with a question they can't finish. */
+export const transferGas = async (client: PublicClient) => (await gasPriceNow(client)) * 250_000n;
+
+export async function withdrawToken(d: TradeDeps, u: TradeUser, o: {req: string; to: string; token: string; symbol: string; decimals: number; amount: bigint; messageId: number | null}): Promise<Trade> {
+  const token = o.token.toLowerCase() as Hex;
+  const [have, gas] = await Promise.all([balances(d.client, u.address, token), transferGas(d.client)]);
+  if (o.amount <= 0n || o.amount > have.tokens) throw new TradeError("You don't hold that many tokens.");
+  if (have.core < gas) throw new TradeError("This wallet needs a little CORE for the network fee. Add about 0.1 CORE and try again.");
+  const signed = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "transfer", args: [o.to as Hex, o.amount]})}).catch((e) => {
+    if (/revert/i.test(`${(e as {details?: string}).details ?? ""} ${(e as Error).message}`)) throw new TradeError("This token didn't allow the transfer. Nothing was sent.");
+    throw e;
+  });
+  const t = await record(d, o.req, u, {side: "withdraw", token, symbol: o.symbol, decimals: o.decimals, route: o.to, core: "0", tokens: String(o.amount), fee: "0"}, signed, o.messageId);
+  if (!(await broadcast(d.client, signed.raw))) {
+    await fail(d.db, t.id);
+    throw new TradeError("The network refused this. Nothing was sent. Please try again.");
+  }
+  return t;
+}
+
 const fail = async (db: D1Database, id: number) => ((await db.prepare("UPDATE trades SET status = 'failed' WHERE id = ? AND status = 'sent'").bind(id).run()).meta?.changes ?? 0) > 0;
 
 /** WCORE unwrapped to CORE: Withdrawal(address,uint256). */
@@ -360,11 +381,14 @@ export async function settle(d: TradeDeps, t: Trade, waitMs: number): Promise<{s
     return again("failed", await fail(d.db, t.id));
   }
   if (r.status !== "success") return again("failed", await fail(d.db, t.id));
+  const user = (await getUser(d.db, t.user_id, t.w))!;
   if (t.side === "withdraw") {
-    const u = await d.db.prepare("UPDATE trades SET status = 'done' WHERE id = ? AND status = 'sent'").bind(t.id).run();
+    // Some tokens say yes and move nothing: then it wasn't sent.
+    const sent = t.token ? readResult({...t, side: "sell"}, user.address, d.env.CURVE, r.logs as unknown as Log[]).tokens : 0n;
+    if (t.token && sent <= 0n) return again("failed", await fail(d.db, t.id));
+    const u = await d.db.prepare("UPDATE trades SET status = 'done', tokens = ? WHERE id = ? AND status = 'sent'").bind(String(sent), t.id).run();
     return again("done", (u.meta?.changes ?? 0) > 0);
   }
-  const user = (await getUser(d.db, t.user_id, t.w))!;
   const got = readResult(t, user.address, d.env.CURVE, r.logs as unknown as Log[]);
   let fee: bigint;
   let core: bigint;
