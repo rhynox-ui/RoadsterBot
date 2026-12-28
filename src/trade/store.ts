@@ -178,11 +178,42 @@ export async function walletsOf(db: D1Database, id: number | string): Promise<{n
 /** Makes wallet number `n`, only when it is the next one. The number is on the button, so a tap that comes twice makes one wallet. */
 export async function addWallet(db: D1Database, env: Env, id: number, n: number, now = Date.now()): Promise<boolean> {
   if (n > MAX_WALLETS || n !== (await walletsOf(db, id)).length + 1) return false;
+  return saveWallet(db, env, id, n, generatePrivateKey(), now);
+}
+
+async function saveWallet(db: D1Database, env: Env, id: number, n: number, key: `0x${string}`, now: number): Promise<boolean> {
   await checkSecret(db, env);
-  const key = generatePrivateKey();
   const address = privateKeyToAccount(key).address;
   const r = await db.prepare("INSERT OR IGNORE INTO trade_wallets (user_id, n, address, enc, created_at) VALUES (?, ?, ?, ?, ?)").bind(String(id), n, address, encryptKey(secretOf(env), key, address), now).run();
   return (r.meta?.changes ?? 0) > 0;
+}
+
+/** "0x…" or 64 letters and digits, as wallets show it. Null when it isn't a private key. Never log what goes in here. */
+export function readKey(text: string): `0x${string}` | null {
+  const m = /^(?:0x)?([0-9a-f]{64})$/i.exec(text.trim());
+  if (!m) return null;
+  const key = `0x${m[1].toLowerCase()}` as const;
+  try {
+    privateKeyToAccount(key);
+    return key;
+  } catch {
+    return null; // zero, or past the end of the curve
+  }
+}
+
+/** Adds a wallet the person already has. It is saved the same way as one made here: encrypted, tied to its address. */
+export async function importWallet(db: D1Database, env: Env, id: number, key: `0x${string}`, now = Date.now()): Promise<{state: "added" | "have" | "full"; n: number}> {
+  const address = privateKeyToAccount(key).address.toLowerCase();
+  // A second try only when another tap took the number in between.
+  for (let i = 0; i < 2; i++) {
+    const all = await walletsOf(db, id);
+    const have = all.find((w) => w.address.toLowerCase() === address);
+    if (have) return {state: "have", n: have.n};
+    if (all.length >= MAX_WALLETS) break;
+    const n = all.length + 1;
+    if (await saveWallet(db, env, id, n, key, now)) return {state: "added", n};
+  }
+  return {state: "full", n: 0};
 }
 
 /** Trades with this wallet from now on. */
@@ -212,6 +243,8 @@ export function walletKey(env: Env, u: TradeUser): `0x${string}` {
 
 export type Pending =
   | {t: "ca"}
+  // The private key of a wallet to import. Only the question is saved, never the answer.
+  | {t: "key"}
   | {t: "amount" | "slippage"; state: string}
   // w: the wallet the CORE leaves from. Missing = wallet 1 (asked before there were more).
   // token: what is sent. Missing = CORE. k: on the "Yes" button, so an older question can't send a newer one.
@@ -279,7 +312,13 @@ export async function positionOf(db: D1Database, user: string, w: number, token:
   return position((await db.prepare("SELECT * FROM trades WHERE user_id = ? AND w = ? AND token = ? AND status = 'done' ORDER BY id").bind(user, w, token.toLowerCase()).all<Trade>()).results ?? []);
 }
 
+/** Tokens a wallet may hold: those the person traded here first, then every memeko token (for wallets with a life before the bot). */
+export async function maybeHeld(db: D1Database, user: string): Promise<string[]> {
+  const known = (await db.prepare("SELECT address FROM tokens WHERE memeko = 1 ORDER BY updated_at DESC LIMIT 400").all<{address: string}>()).results ?? [];
+  return [...new Set([...(await tradedTokens(db, user)), ...known.map((t) => t.address)])];
+}
+
 /** Tokens the person traded here, newest first. From any of their wallets: they can send tokens from one to another. */
-export async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
+async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
   return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user).all<{token: string}>()).results ?? []).map((r) => r.token);
 }

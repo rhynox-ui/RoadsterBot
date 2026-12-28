@@ -787,7 +787,7 @@ test("withdraw leaves the wallet it was asked for, also when another is picked m
 
 /* ---------- refer & earn ---------- */
 
-const FRIEND = 77;
+const FRIEND = 7700112233;
 /** FRIEND shares their link; returns its code and their wallet. */
 async function friend(x: ReturnType<typeof setup>, id = FRIEND) {
   await x.say("/referral", id);
@@ -994,7 +994,7 @@ test("withdraw a token to your own other wallet, or one that isn't listed; posit
     const [two] = await listed(x);
     x.s.tokens.set((await x.wallet())!, 500n * E18);
     await x.tap("t:wd");
-    assert.ok(!/ROADSTER/.test(JSON.stringify(x.calls.at(-1)!.body.reply_markup)));
+    assert.ok(!/ROADSTER/.test(JSON.stringify(x.calls.at(-1)!.body.reply_markup)), "a token the bot has not seen yet");
     await x.say(OUT);
     assert.match(x.texts().at(-1)!, /Tap what you want to send first/);
     await x.say(TOKEN);
@@ -1049,4 +1049,112 @@ test("typed amounts: exact for any decimals, never rounded up", () => {
   assert.equal(typedAmount("100%", c(6, 1_234_567n)), 1_234_567n);
   assert.equal(typedAmount("33.33%", c(0, 100n)), 33n);
   assert.equal(exact(1234567_500000n, 6), "1,234,567.5");
+});
+
+/* ---------- import a wallet ---------- */
+
+const MINE = `0x${"5e".repeat(32)}` as const;
+const MINE_AT = privateKeyToAccount(MINE).address.toLowerCase();
+
+test("import: the key message is deleted first, the key is only saved encrypted, and the wallet trades", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.say("/wallet");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body.reply_markup), /Import wallet.*t:wi/);
+    await x.tap("t:wi");
+    assert.match(x.texts().at(-1)!, /Never send your 12 or 24 word/);
+    const before = x.calls.length;
+    await x.say(MINE.slice(2).toUpperCase());
+    assert.equal(x.calls[before].method, "deleteMessage", "before anything else");
+    assert.deepEqual(await listed(x), [MINE_AT]);
+    assert.ok(x.texts().some((t) => /Imported as Wallet 2/.test(t)));
+    assert.match(x.texts().at(-1)!, /You trade with <b>Wallet 1/, "not picked by itself");
+    // Nowhere in what the bot saves or says.
+    const tables = (await x.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all<{name: string}>()).results;
+    for (const t of tables) assert.ok(!JSON.stringify((await x.db.prepare(`SELECT * FROM "${t.name}"`).all()).results).toLowerCase().includes(MINE.slice(2)), t.name);
+    assert.ok(!JSON.stringify(x.calls.filter((c) => c.body.text).map((c) => c.body.text)).toLowerCase().includes(MINE.slice(2)));
+    // It buys, pays and exports like any other.
+    x.s.core.set(MINE_AT, 200n * E18);
+    await x.tap(pack("g", st("b", "100", 500, 2)));
+    assert.equal(x.s.core.get(MINE_AT), 100n * E18);
+    assert.ok(x.s.tokens.get(MINE_AT)! > 0n);
+    await x.tap("t:key2:2");
+    assert.equal(keyIn(x), MINE);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("import: a phrase, an address or a wrong key is refused and deleted; twice, or a sixth, adds nothing", async () => {
+  const x = setup();
+  const gone = () => x.calls.filter((c) => c.method === "deleteMessage").length;
+  try {
+    await x.say("/trade");
+    await x.tap("t:wi");
+    const phrase = Array(12).fill("apple").join(" ");
+    for (const [bad, want] of [[phrase, /recovery phrase/], [MINE_AT, /wallet's address/], ["hello", /isn't a private key/], ["0".repeat(64), /isn't a private key/], [`0x${"f".repeat(64)}`, /isn't a private key/], [MINE.slice(0, -1), /isn't a private key/]] as const) {
+      const n = gone();
+      await x.say(bad);
+      assert.match(x.texts().at(-1)!, want);
+      assert.equal(gone(), n + 1, "deleted as well");
+    }
+    assert.equal((await listed(x)).length, 0);
+    await x.say(MINE);
+    await x.tap("t:wi");
+    await x.say(MINE);
+    assert.ok(x.texts().some((t) => /already have this wallet: it is <b>Wallet 2/.test(t)));
+    assert.equal((await listed(x)).length, 1);
+    // The person's own first wallet isn't added again either.
+    await x.tap("t:key2:1");
+    const first = keyIn(x);
+    await x.tap("t:wi");
+    await x.say(first);
+    assert.ok(x.texts().some((t) => /it is <b>Wallet 1/.test(t)));
+    for (const n of [3, 4, 5]) await x.tap(`t:wn:${n}`);
+    await x.tap("t:wi");
+    assert.match(x.texts().at(-1)!, /already have 5 wallets/);
+    // A key sent without being asked: deleted, not used.
+    const n = gone();
+    await x.say(`0x${"6f".repeat(32)}`);
+    assert.equal(gone(), n + 1);
+    assert.match(x.texts().at(-1)!, /looks like a private key/);
+    assert.equal((await listed(x)).length, 4);
+    // Cancel ends the question.
+    await setPending(x.db, USER, {t: "key"});
+    await x.tap("t:wal");
+    await x.say("hello");
+    assert.match(x.texts().at(-1)!, /To trade, send me/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("import: when Telegram won't delete the message, the person is told to do it", async () => {
+  const x = setup({fail: (m) => (m === "deleteMessage" ? {ok: false, error_code: 400, description: "no"} : null)});
+  try {
+    await x.say("/trade");
+    await x.tap("t:wi");
+    await x.say(MINE);
+    assert.ok(x.texts().some((t) => /Imported as Wallet 2[\s\S]*Please delete it yourself now/.test(t)));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("import: tokens the wallet already had show in positions, also when they were never traded here", async () => {
+  const x = setup();
+  try {
+    await x.say("/trade");
+    await x.say(TOKEN); // the bot knows the token, nobody bought it
+    await x.db.prepare("UPDATE tokens SET memeko = 1").run();
+    await x.tap("t:wi");
+    await x.say(MINE);
+    x.s.tokens.set(MINE_AT, 1234n * E18);
+    await x.tap("t:wu:2");
+    await x.tap("t:pos");
+    assert.match(x.texts().at(-1)!, /ROADSTER<\/b>: 1,234/);
+  } finally {
+    x.web.restore();
+  }
 });

@@ -8,7 +8,7 @@ import {coreUsd, ensureToken, searchMemeko} from "../market";
 import type {Telegram} from "../telegram";
 import {balances, claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, withdraw, withdrawToken, withLock, type TradeDeps} from "./engine";
 import {sendCard, tokenInfo} from "./info";
-import {addWallet, clearPending, ensureTradeTables, getPending, getUser, MAX_WALLETS, positionOf, setPending, tradedTokens, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
+import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
@@ -96,11 +96,11 @@ async function refer(d: Deps, u: TradeUser, on?: any) {
   await show(d, u.user_id, on, v.text, v.markup);
 }
 
-/** Tokens this wallet holds, of those the person traded here. */
+/** Tokens this wallet holds, of those the bot knows. */
 async function heldTokens(d: Deps, u: TradeUser): Promise<{t: string; n: bigint}[]> {
-  const tokens = await tradedTokens(d.db, u.user_id);
+  const tokens = await maybeHeld(d.db, u.user_id);
   if (!tokens.length) return [];
-  const held = await d.client.multicall({contracts: tokens.map((t) => ({address: t as Hex, abi: tokenAbi, functionName: "balanceOf" as const, args: [u.address] as const})), allowFailure: true});
+  const held = await d.client.multicall({contracts: tokens.map((t) => ({address: t as Hex, abi: tokenAbi, functionName: "balanceOf" as const, args: [u.address] as const})), allowFailure: true, batchSize: 8192});
   return tokens.map((t, i) => ({t, n: held[i]?.status === "success" ? (held[i].result as bigint) : 0n})).filter((x) => x.n > 0n).slice(0, 10);
 }
 
@@ -231,6 +231,11 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     return true;
   }
   if (r.to === "unknown") {
+    if (readKey(text)) {
+      const gone = await d.tg.call("deleteMessage", {chat_id: me, message_id: m.message_id});
+      await d.tg.send(me, `🔐 That looks like a private key, so I ${gone.ok ? "deleted your message" : "didn't use it. <b>Please delete your message</b>"}. To add a wallet, tap 📥 Import wallet first.`, {reply_markup: {inline_keyboard: [[{text: "📥 Import wallet", callback_data: "t:wi"}, ui.MENU_BTN]]}});
+      return true;
+    }
     await d.tg.send(me, "To trade, send me a <b>token address</b>, a <b>memeko link</b> or a <b>$TICKER</b>. For everything else, tap a button. 👇", {reply_markup: ui.MENU});
     return true;
   }
@@ -253,6 +258,7 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
   return guarded(d, me, async () => {
     await ensureTradeTables(d.db);
     const u = await userWallet(d.db, d.env, id, d.now);
+    if (r.to === "answer" && pending!.t === "key") return onKey(d, u, m, text);
     if (r.to === "answer") return onTyped(d, u, text, pending!);
     if (r.to === "token") {
       const token = await findToken(d, u, r.ref);
@@ -265,6 +271,30 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     if (r.cmd === "referral") return refer(d, u);
     return menu(d, u);
   });
+}
+
+/** Asks for the private key of a wallet to add. */
+async function askKey(d: Deps, u: TradeUser) {
+  if ((await walletsOf(d.db, u.user_id)).length >= MAX_WALLETS) return void (await d.tg.send(u.user_id, `You already have ${MAX_WALLETS} wallets, the most there can be.`, {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN]]}}));
+  await setPending(d.db, Number(u.user_id), {t: "key"}, d.now);
+  await d.tg.send(u.user_id, ui.IMPORT, {reply_markup: {inline_keyboard: [[{text: "Cancel", callback_data: "t:wal"}]]}});
+}
+
+/** The answer to askKey. Whatever was sent is deleted from the chat first: a key with a typo is still nearly a key. */
+async function onKey(d: Deps, u: TradeUser, m: any, text: string) {
+  const gone = (await d.tg.call("deleteMessage", {chat_id: u.user_id, message_id: m.message_id})).ok;
+  const left = gone ? "" : "\n\n⚠️ I couldn't delete your message. <b>Please delete it yourself now.</b>";
+  const key = readKey(text);
+  if (!key) {
+    const words = text.split(/\s+/).length;
+    const why = words >= 12 && words <= 24 ? "That looks like a recovery phrase. It opens <b>all</b> your wallets, so never send it to anyone, also not to me. I need the <b>private key</b> of one wallet." : isAddress(text) ? "That is the wallet's address. I need its <b>private key</b>." : "That isn't a private key. It has 64 letters and numbers, sometimes with 0x in front.";
+    return void (await d.tg.send(u.user_id, `${why}${left}\n\nSend it here, or tap Cancel.`, {reply_markup: {inline_keyboard: [[{text: "Cancel", callback_data: "t:wal"}]]}}));
+  }
+  await clearPending(d.db, Number(u.user_id));
+  const r = await importWallet(d.db, d.env, Number(u.user_id), key, d.now);
+  const done = r.state === "added" ? `✅ <b>Imported as ${ui.walletName(r.n)}.</b> Tap it below to trade with it.${gone ? "\nI deleted your message with the key." : ""}` : r.state === "have" ? `You already have this wallet: it is <b>${ui.walletName(r.n)}</b>.` : `You already have ${MAX_WALLETS} wallets, the most there can be.`;
+  await d.tg.send(u.user_id, done + left);
+  await wallet(d, u);
 }
 
 async function walletN(d: Deps, u: TradeUser, n: number): Promise<TradeUser> {
@@ -314,7 +344,7 @@ async function askConfirm(d: Deps, u: TradeUser, to: string, c: ui.Coin, a: bigi
 
 async function onTyped(d: Deps, active: TradeUser, text: string, p: NonNullable<Awaited<ReturnType<typeof getPending>>>) {
   // The answer belongs to the wallet the question was asked for, also when another one was picked since.
-  const n = p.t === "ca" ? active.n : "state" in p ? (ui.unpack(p.state)?.s.w ?? 1) : (p.w ?? 1);
+  const n = p.t === "ca" || p.t === "key" ? active.n : "state" in p ? (ui.unpack(p.state)?.s.w ?? 1) : (p.w ?? 1);
   const u = await walletN(d, active, n);
   const id = Number(u.user_id);
   const say = (t: string) => d.tg.send(u.user_id, t);
@@ -493,6 +523,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
     if (data === "t:ref") return refer(d, u, on);
     if (data === "t:pos") return positions(d, u, on);
     if (data === "t:wal") return wallet(d, u, on);
+    if (data === "t:wi") return askKey(d, u);
     const add = /^t:wn:([1-9])$/.exec(data);
     if (add) {
       await addWallet(d.db, d.env, id, Number(add[1]), d.now);

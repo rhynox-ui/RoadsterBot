@@ -90,7 +90,7 @@ and last week's top three. At most 5 posts a day, one a minute, none during a ra
   questions; else the newest open question gets the message; else a token opens its card; else a hint with the menu.
 - memeko's curve before graduation; after it, the best price of ArcherSwap (both routers), IceCreamSwap, ShadowSwap, OpenEx,
   LFGSwap and SushiSwap v2. Not included: v3-style pools (SushiSwap v3, IceCreamSwap v3, COREx, Molten).
-- Each person gets a wallet, and can add more (up to 5) and switch between them. Every card, trade, fee and withdrawal stays with the wallet it was opened for. Each key is saved encrypted (AES-256-GCM) and can be exported. The bot never asks for a key.
+- Each person gets a wallet, and can add more (up to 5) and switch between them. Every card, trade, fee and withdrawal stays with the wallet it was opened for. Each key is saved encrypted (AES-256-GCM) and can be exported. People can also import a wallet they already have (Wallet → Import wallet): only there does the bot ask for a private key, it deletes that message at once, and it refuses recovery phrases.
 - Withdraw: CORE or any token, to any address or your own other wallet: 25%, 50%, 100% or a typed amount, always with an exact yes. No bot fee.
 - Bot fee: 1% of each buy and sell, at most $60, to the project wallet. `TRADE_FEE_BPS` changes it (100 = 1%, 0 = none).
 - Refer & earn (`/referral`, link `?start=r_<code>`): 20% of the bot fee of each trade goes from the trader's wallet straight to the wallet of whoever brought them, right after the trade. Only for people who haven't traded here yet; the first link counts.

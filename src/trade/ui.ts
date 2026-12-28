@@ -182,6 +182,7 @@ export const HELP = [
   "",
   "📤 Withdraw sends your CORE or any token to any wallet.",
   "👛 Wallet → ➕ New wallet: have up to 5 wallets, and tap one to trade with it.",
+  "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
   "",
@@ -200,6 +201,16 @@ export const walletText = (address: string, bal: bigint, usd: number | null) =>
     "",
     `<a href="${addressUrl(address)}">View on CoreScan</a>`,
   ].join("\n");
+export const IMPORT = [
+  "📥 <b>Import a wallet</b>",
+  "Send me the <b>private key</b> of the wallet you want to trade with. I delete your message right away and keep the key encrypted.",
+  "",
+  "⚠️ Use a wallet with only what you trade with, not the one with your savings.",
+  "⚠️ Never send your 12 or 24 word recovery phrase.",
+  "",
+  "In your wallet app you find it under the account's details, as <b>Show private key</b> or <b>Export private key</b>.",
+].join("\n");
+
 /** More than one wallet: all of them, and which one is in use. */
 export const walletsText = (ws: {n: number; address: string; bal: bigint}[], on: number, usd: number | null) =>
   [
@@ -216,7 +227,7 @@ export const walletButtons = (count: number, on: number, max: number): Markup =>
   return {
     inline_keyboard: [
       ...[pick.slice(0, 3), pick.slice(3)].filter((r) => r.length),
-      ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}]] : []),
+      ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
       [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
       [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN],
     ],
