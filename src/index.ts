@@ -7,6 +7,7 @@ import {watchSends} from "./raid";
 import {ensureSchema} from "./schema";
 import {ensureWebhook, runScan} from "./scan";
 import {Telegram, webhookToken} from "./telegram";
+import {fleetCron} from "./trade";
 
 /** Constant-time compare for the webhook secret. */
 export function sameSecret(a: string | null, b: string | undefined): boolean {
@@ -47,5 +48,7 @@ export default {
 
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(ensureSchema(env.DB).then(() => runScan(deps(env))));
+    // Orders in many wallets that a tap couldn't finish in time go on here, apart from the buy alerts.
+    ctx.waitUntil(ensureSchema(env.DB).then(() => fleetCron(deps(env), 45_000)).catch((e) => console.log("fleet cron", String((e as Error)?.message ?? e).slice(0, 200))));
   },
 } satisfies ExportedHandler<Env>;

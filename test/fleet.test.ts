@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {parseEther} from "viem";
+import {handleUpdate} from "../src/bot";
+import {fleetCron, tradeCron} from "../src/trade";
+import {FEE_WALLET} from "../src/trade/engine";
+import {ranges, readEach} from "../src/trade/fleet";
+import {pack} from "../src/trade/ui";
+import {CURVE, E18, setup, st, TOKEN, USER} from "./core";
+
+type X = ReturnType<typeof setup>;
+const OUT = "0x52908400098527886E0F7030069857D2E4169EE7";
+/** All wallets in order, lower case. */
+const wallets = async (x: X) => [(await x.wallet())!, ...((await x.db.prepare("SELECT address FROM trade_wallets WHERE user_id = ? ORDER BY n").bind(String(USER)).all<{address: string}>()).results ?? []).map((w) => w.address.toLowerCase())];
+/** `n` wallets with `each` CORE, all ticked. */
+async function fleet(x: X, n: number, each: string) {
+  await x.say("/fleet");
+  for (let k = (await wallets(x)).length + 1; k <= n; k++) await x.tap(`t:wn:${k}`);
+  const ws = await wallets(x);
+  for (const w of ws) x.s.core.set(w, parseEther(each));
+  await x.tap("t:f+all");
+  return ws;
+}
+const buttons = (x: X) => JSON.stringify(x.calls.filter((c) => c.body.reply_markup).at(-1)!.body.reply_markup);
+/** Taps the newest "Yes, go". */
+const go = (x: X, extra?: any) => {
+  const all = [...x.calls.map((c) => JSON.stringify(c.body.reply_markup ?? "")).join("").matchAll(/t:fk:[0-9a-f]{8}/g)];
+  return x.tap(all.at(-1)![0], extra);
+};
+const buys = (x: X) => x.s.sent.filter((t) => t.to.toLowerCase() === CURVE);
+const done = (x: X) => x.texts().at(-1)!;
+
+test("amounts for many wallets: read exactly, or not at all", () => {
+  assert.deepEqual(readEach("20"), {all: "20"});
+  assert.deepEqual(readEach("1,500.5 CORE"), {all: "1500.5"});
+  assert.deepEqual(readEach("30%"), {all: "30%"});
+  assert.deepEqual(readEach("1=20 2=15,\n3-5: 7.5"), {each: [{n: 1, amt: "20"}, {n: 2, amt: "15"}, {n: 3, amt: "7.5"}, {n: 4, amt: "7.5"}, {n: 5, amt: "7.5"}]});
+  assert.deepEqual(readEach("1=20,2=15"), {each: [{n: 1, amt: "20"}, {n: 2, amt: "15"}]});
+  for (const bad of ["", "0", "abc", "-5", "1=0", "1=20 1=30", "1-3=5 2=6", "5-3=1", "0=5", "1=20 hello", "101%", "1=101%", "1=2.5.5", "1e5", "1=1e5", "100=5", "1=1,500"]) assert.equal(readEach(bad), null, bad);
+  assert.equal(ranges([3, 1, 2, 7, 9, 10]), "1–3, 7, 9, 10");
+});
+
+test("make it 20: only the missing wallets are added, also when tapped twice at once", async () => {
+  const x = setup();
+  try {
+    await x.say("/fleet");
+    await x.tap("t:wn:2");
+    const before = await wallets(x);
+    await Promise.all([x.tap("t:ft20"), x.tap("t:ft20")]);
+    const ws = await wallets(x);
+    assert.equal(ws.length, 20);
+    assert.equal(new Set(ws).size, 20);
+    assert.deepEqual(ws.slice(0, 2), before, "the wallets I had stay the same");
+    assert.ok(x.texts().some((t) => /18 new wallets made/.test(t)));
+    await x.tap("t:ft20");
+    assert.equal((await wallets(x)).length, 20);
+    assert.ok(!/Make it/.test(buttons(x)));
+    // Telegram's limits: 64 characters a button, 8 buttons a row, 4096 characters a message.
+    await x.tap("t:wal");
+    await x.tap("t:wu:20");
+    await x.say(TOKEN);
+    await x.tap("t:wd");
+    await x.tap("t:wc:core:20");
+    await x.tap("t:f+all");
+    await x.tap(pack("f", st("b", "20")));
+    for (const c of x.calls) {
+      const m = typeof c.body.reply_markup === "string" ? JSON.parse(c.body.reply_markup) : c.body.reply_markup;
+      for (const row of m?.inline_keyboard ?? []) {
+        assert.ok(row.length <= 8);
+        for (const b of row) assert.ok(!b.callback_data || Buffer.byteLength(b.callback_data) <= 64, b.callback_data);
+      }
+      assert.ok(String(c.body.text ?? "").length < 4096);
+    }
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("buy in 20 wallets with one yes: every wallet once, 1% fee from each, one result", async () => {
+  const x = setup();
+  try {
+    await x.say("/fleet");
+    await x.tap("t:ft20");
+    const ws = await fleet(x, 20, "30");
+    await x.tap("t:fb");
+    await x.say(TOKEN);
+    assert.match(done(x), /BUY ROADSTER with my fleet[\s\S]*20 wallets ticked: 1–20/);
+    await x.tap(pack("f", st("b", "20")));
+    assert.match(done(x), /Together: <b>400 CORE/);
+    await x.tap(pack("h", st("b", "20")));
+    assert.match(done(x), /Buy ROADSTER in 20 wallets\?[\s\S]*Each: <b>20 CORE<\/b>[\s\S]*Together: <b>400 CORE/);
+    assert.equal(x.s.sent.length, 0, "nothing before the yes");
+    await go(x, {id: "same"});
+    await go(x, {id: "same"});
+    await go(x);
+    assert.equal(buys(x).length, 20);
+    assert.deepEqual(new Set(buys(x).map((t) => t.from)), new Set(ws));
+    const got = ((20n * E18 * 99n) / 100n) * 990n;
+    for (const w of ws) {
+      assert.equal(x.s.tokens.get(w), got);
+      assert.equal(x.s.core.get(w), 10n * E18);
+    }
+    assert.equal(x.s.core.get(FEE_WALLET), 4n * E18, "1% of 400");
+    const ends = x.texts().filter((t) => /Bought/.test(t));
+    assert.equal(ends.length, 1);
+    assert.match(ends[0], /Bought 392,040 ROADSTER[\s\S]*Spent: 400 CORE[\s\S]*In 20 of 20 wallets/);
+    // The every-minute jobs find nothing left to do.
+    const n = [x.s.sent.length, x.calls.length];
+    await Promise.all([tradeCron(x.d), fleetCron(x.d)]);
+    assert.equal(x.s.sent.length, n[0]);
+    assert.ok(!x.texts().slice(-3).some((t, i, a) => /Bought/.test(t) && a.indexOf(t) !== i));
+
+    // Sell half from all.
+    await x.tap(pack("h", st("s", "50")));
+    assert.match(done(x), /Sell ROADSTER from 20 wallets\?[\s\S]*Each: <b>50%/);
+    await go(x);
+    await fleetCron(x.d, 4_000, 10);
+    for (const w of ws) assert.equal(x.s.tokens.get(w), got / 2n);
+    assert.ok(x.texts().some((t) => /Sold 196,020 ROADSTER[\s\S]*From 20 of 20/.test(t)));
+    assert.ok((await x.trades()).every((t) => t.status === "done" && t.fee_state === "sent"));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("fewer wallets, and a different amount for each; wallets that can't are left out and named", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 5, "30");
+    await x.tap("t:f-2");
+    await Promise.all([x.tap("t:f-4"), x.tap("t:f-5")]);
+    x.s.core.set(ws[2], 5n * E18);
+    await x.tap(pack("h", st("b", "10")));
+    assert.match(done(x), /in 1 wallet\?[\s\S]*Left out, not enough CORE[^\n]*: 3/);
+    await x.tap(pack("k", st("b", "")));
+    await x.say("1=20 2=15 4-5=7.5");
+    assert.match(done(x), /in 4 wallets\?[\s\S]*1: <b>20 CORE<\/b> each[\s\S]*4, 5: <b>7.5 CORE<\/b> each[\s\S]*Together: <b>50 CORE/);
+    await go(x);
+    assert.deepEqual(ws.map((w) => Number(x.s.core.get(w)! / 10n ** 17n)), [100, 150, 50, 225, 225]);
+    await x.tap(pack("k", st("b", "")));
+    await x.say("1=5 9=5");
+    assert.match(done(x), /don't have wallet 9/);
+    await x.tap("t:f-all");
+    await x.tap(pack("h", st("b", "10")));
+    assert.match(String(x.calls.filter((c) => c.method === "answerCallbackQuery").at(-1)!.body.text), /Tick the wallets/);
+    assert.equal(buys(x).length, 4);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("one wallet fails: the others go on, and only the failed one is tried again", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 4, "30");
+    x.s.broken.add(ws[1]);
+    await x.tap(pack("h", st("b", "10")));
+    await go(x);
+    const end = x.texts().find((t) => /Bought/.test(t))!;
+    assert.match(end, /In 3 of 4 wallets[\s\S]*Wallet 2: The network turned it down/);
+    x.s.broken.clear();
+    await x.tap(/t:fr:[0-9a-f]{8}/.exec(JSON.stringify(x.calls.filter((c) => /t:fr:/.test(JSON.stringify(c.body))).at(-1)!.body))![0]);
+    assert.match(done(x), /in 1 wallet\?[\s\S]*Wallets: 2/);
+    await go(x);
+    assert.equal(new Set(ws.map((w) => x.s.tokens.get(w))).size, 1, "all hold the same now");
+    assert.equal(x.s.core.get(FEE_WALLET), 4n * (E18 / 10n), "no fee for the failed try");
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("distribute: from the mother wallet to the ticked ones, a number, different numbers, or all of it", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 8, "0");
+    x.s.core.set(ws[0], 200n * E18);
+    await x.tap("t:fd");
+    assert.match(done(x), /Mother wallet: <b>Wallet 1<\/b> with (199.99|200)[\s\S]*7 wallets<\/b> \(2–8\)/);
+    await x.say("50");
+    assert.match(done(x), /350 CORE together[\s\S]*can share up to/);
+    await x.say("9");
+    assert.match(done(x), /Give CORE to 7 wallets\?[\s\S]*From: <b>Wallet 1[\s\S]*Together: <b>63 CORE/);
+    await go(x);
+    assert.deepEqual(ws.map((w) => x.s.core.get(w)! / E18), [137n, 9n, 9n, 9n, 9n, 9n, 9n, 9n]);
+    assert.ok(x.texts().some((t) => /Shared 63 CORE[\s\S]*To 7 of 7/.test(t)));
+    assert.equal(x.s.core.get(FEE_WALLET), undefined, "moving my own CORE has no fee");
+    await x.tap("t:fd");
+    await x.say("2=20 3=1");
+    await go(x);
+    assert.deepEqual(ws.slice(0, 4).map((w) => x.s.core.get(w)! / E18), [116n, 29n, 10n, 9n]);
+    // Always wallet 1 to begin with, also while I trade with another one. Another can be picked.
+    await x.tap("t:wu:2");
+    await x.tap("t:fd");
+    assert.match(done(x), /Mother wallet: <b>Wallet 1</);
+    await x.tap("t:fd2");
+    assert.match(done(x), /Mother wallet: <b>Wallet 2</);
+    await x.tap("t:fe");
+    await go(x);
+    assert.ok(x.s.core.get(ws[1])! < E18 && x.s.core.get(ws[0])! > 119n * E18 && x.s.core.get(ws[7])! > 13n * E18);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("send CORE and tokens from many wallets: to one of mine, or to an address, never to a token", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 4, "30");
+    await x.tap(pack("h", st("b", "10")));
+    await go(x);
+    await x.tap("t:fs");
+    assert.match(buttons(x), /ROADSTER · 39,20/);
+    await x.tap(`t:fn:${TOKEN.slice(2)}`);
+    await x.say(TOKEN);
+    assert.match(done(x), /token's address/);
+    await x.tap("t:fw1");
+    await x.tap("t:fa100");
+    assert.match(done(x), /from 3 wallets\?[\s\S]*your Wallet 1[\s\S]*Left out, it is the wallet that receives: 1/);
+    await go(x);
+    assert.deepEqual(ws.map((w) => x.s.tokens.get(w)! / E18), [39204n, 0n, 0n, 0n]);
+    await x.tap("t:fs");
+    await x.tap("t:fn:core");
+    await x.say(OUT);
+    await x.say("5");
+    assert.match(done(x), /Send CORE from 4 wallets\?[\s\S]*Together: <b>20 CORE[\s\S]*can't be undone/);
+    await go(x);
+    assert.equal(x.s.core.get(OUT.toLowerCase()), 20n * E18);
+    await x.tap("t:fs");
+    await x.tap("t:fn:core");
+    await x.say(OUT);
+    await x.tap("t:fa100");
+    await go(x);
+    assert.ok(ws.every((w) => x.s.core.get(w)! < E18 / 10n));
+    assert.ok((await x.trades()).every((t) => t.status === "done"));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("cut off in the middle: the every-minute job finishes the rest, nothing twice, and nothing else starts meanwhile", async () => {
+  const x = setup({hold: true});
+  try {
+    const ws = await fleet(x, 12, "30");
+    await x.tap(pack("h", st("b", "10")));
+    const real = Date.now;
+    let skew = 0;
+    Date.now = () => real() + skew;
+    const run = go(x);
+    while (buys(x).length < 5) await new Promise((r) => setTimeout(r, 20));
+    skew = 60_000;
+    await run;
+    Date.now = real;
+    assert.equal(buys(x).length, 5, "no new ones while the first are unclear");
+    await tradeCron(x.d);
+    await x.tap(pack("g", st("b", "5")));
+    assert.ok(x.texts().some((t) => /still confirming/.test(t)));
+    // One was cut off before its transaction was saved.
+    await x.db.prepare("INSERT INTO trades (req, user_id, w, side, job, created_at) SELECT 'f:' || id || ':6', user_id, 6, 'buy', id, 1 FROM fleet_jobs").run();
+    x.s.hold = false;
+    await Promise.all([fleetCron(x.d, 4_000, 10), fleetCron(x.d, 4_000, 10)]);
+    assert.equal(buys(x).length, 12);
+    assert.equal(new Set(buys(x).map((t) => t.from)).size, 12);
+    assert.ok(ws.every((w) => x.s.core.get(w) === 20n * E18));
+    assert.equal(x.s.core.get(FEE_WALLET), 12n * (E18 / 10n));
+    assert.equal(x.texts().filter((t) => /Bought/.test(t)).length, 1);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("only my own wallets: another person can't see, confirm or repeat my order", async () => {
+  const x = setup();
+  try {
+    await fleet(x, 3, "30");
+    await x.tap(pack("h", st("b", "10")));
+    const k = /t:fk:([0-9a-f]{8})/.exec(buttons(x))![1];
+    const other = (data: string, chat = 43) => handleUpdate(x.d, {callback_query: {id: `o${data}`, from: {id: 43}, data, message: {message_id: 9, chat: {id: chat, type: "private"}}}});
+    await other(`t:fk:${k}`);
+    await other(`t:fk:${k}`, USER);
+    await other(`t:fr:${k}`);
+    await other("t:f+all");
+    assert.equal(x.s.sent.length, 0);
+    assert.equal((await x.db.prepare("SELECT COUNT(*) AS n FROM fleet_sel WHERE user_id = '43'").first<{n: number}>())!.n, 1);
+    await go(x);
+    assert.equal(buys(x).length, 3);
+  } finally {
+    x.web.restore();
+  }
+});

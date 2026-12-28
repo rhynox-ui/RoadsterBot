@@ -9,131 +9,19 @@ import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
-import {ensureTradeTables, position, setPending, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
+import {ensureTradeTables, position, setPending, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
+import {TOKEN, CURVE, LINK, USER, ADMIN, GROUP, E18, SECRET, setup, st} from "./core";
 import {env, fakeClient, fakeTelegram, memoryD1, mockFetch} from "./helpers";
-
-const TOKEN = "0x9bef3427e345dede701f75d3255e8e329df7e7fe";
-const CURVE = "0x8692374f762a228f14c9d8fe83cbfc25262ac0b1";
-const LINK = `https://www.memeko.fun/token/${TOKEN}/`;
-const USER = 42;
-const ADMIN = 7;
-const GROUP = "-100500";
-const E18 = 10n ** 18n;
-const SECRET = "a long random text for the tests only 123456";
-
-/** A tiny Core: one memeko token at 1000 tokens per CORE with a 1% curve fee. Real signed transactions are read and applied. */
-function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; mute?: boolean} = {}) {
-  const base = fakeClient({tokens: {[TOKEN]: {name: "Roadster", symbol: "ROADSTER", decimals: 18, supply: 10n ** 27n}}, curves: [TOKEN]}).client;
-  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[]};
-  const lc = (x: string) => x.toLowerCase();
-  const add = (m: Map<string, bigint>, a: string, v: bigint) => m.set(lc(a), (m.get(lc(a)) ?? 0n) + v);
-  const buyOut = (v: bigint) => v * 990n;
-  const sellOut = (n: bigint) => (n * 99n) / 100_000n;
-  const topic = (a: string) => pad(lc(a) as `0x${string}`);
-  const data = (...v: bigint[]) => encodeAbiParameters(v.map(() => ({type: "uint256"})), v);
-  const client = {
-    ...base,
-    getBalance: async ({address}: any) => s.core.get(lc(address)) ?? 0n,
-    getGasPrice: async () => 60n * 10n ** 9n,
-    getTransactionCount: async ({address}: any) => s.nonce.get(lc(address)) ?? 0,
-    estimateGas: async () => 200_000n,
-    getTransactionReceipt: async ({hash}: any) => {
-      const r = s.receipts.get(hash);
-      if (!r || s.hold) throw new Error("not found");
-      return r;
-    },
-    readContract: async (q: any) => {
-      if (q.functionName === "previewBuy") return [buyOut(q.args[1]), 0n, 0n, 0n, 0n];
-      if (q.functionName === "previewSell") return [sellOut(q.args[1]), 0n, 0n];
-      if (q.functionName === "balanceOf") return s.tokens.get(lc(q.args[0])) ?? 0n;
-      if (q.functionName === "allowance") return s.allowed.get(lc(q.args[0])) ?? 0n;
-      if (q.functionName === "totalSupply") {
-        if (lc(q.address) === TOKEN) return 1n;
-        throw new Error("no code");
-      }
-      const r = await base.readContract(q);
-      if (q.functionName === "curves" && s.maxBuy) r[6] = s.maxBuy;
-      return r;
-    },
-    multicall: async (q: any) => {
-      const r = await base.multicall(q);
-      return q.contracts.map((c: any, i: number) => (c.functionName === "balanceOf" ? {status: "success", result: s.tokens.get(lc(c.args[0])) ?? 0n} : r[i]));
-    },
-    sendRawTransaction: async ({serializedTransaction: raw}: any) => {
-      const tx = parseTransaction(raw);
-      const from = lc(await recoverTransactionAddress({serializedTransaction: raw}));
-      assert.equal(tx.chainId, 1116);
-      assert.equal(tx.nonce, s.nonce.get(from) ?? 0, "nonces in order");
-      s.nonce.set(from, (tx.nonce ?? 0) + 1);
-      s.sent.push({...tx, from});
-      const hash = keccak256(raw);
-      const logs: any[] = [];
-      const fail = o.revert && tx.data;
-      if (!fail) {
-        add(s.core, from, -(tx.value ?? 0n));
-        add(s.core, tx.to!, tx.value ?? 0n);
-        if (lc(tx.to!) === CURVE) {
-          const f = decodeFunctionData({abi: curveTradeAbi, data: tx.data!});
-          if (f.functionName === "buy") {
-            const n = buyOut(tx.value!);
-            assert.ok(f.args[1] > 0n && f.args[1] <= n, "a real minimum");
-            add(s.tokens, from, n);
-            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(CURVE), topic(from)], data: data(n)}, {address: CURVE, topics: [TOPIC.bought, topic(TOKEN), topic(from)], data: data(tx.value!, n, 0n, 0n, 0n, 0n, 0n, 0n)});
-          } else if (f.functionName === "sell") {
-            const n = f.args[1];
-            assert.ok((s.allowed.get(from) ?? 0n) >= n, "approved first");
-            add(s.tokens, from, -n);
-            add(s.core, from, sellOut(n));
-            s.allowed.set(from, 0n);
-            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(CURVE)], data: data(n)}, {address: CURVE, topics: [TOPIC.sold, topic(TOKEN), topic(from)], data: data(n, sellOut(n), 0n, 0n, 0n, 0n, 0n, 0n)});
-          }
-        } else if (lc(tx.to!) === TOKEN) {
-          const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
-          if (f.functionName === "approve") s.allowed.set(from, f.args[1]);
-          if (f.functionName === "transfer" && !o.mute) {
-            assert.ok((s.tokens.get(from) ?? 0n) >= f.args[1]);
-            add(s.tokens, from, -f.args[1]);
-            add(s.tokens, f.args[0], f.args[1]);
-            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(f.args[0])], data: data(f.args[1])});
-          }
-        }
-      }
-      s.receipts.set(hash, {status: fail ? "reverted" : "success", logs});
-      return hash;
-    },
-  };
-  return {client, s};
-}
-
-function setup(o: Parameters<typeof fakeCore>[0] & {off?: boolean; fail?: (m: string, b: any) => any} = {}) {
-  const db = memoryD1();
-  const core = fakeCore(o);
-  const {tg, calls} = fakeTelegram({admins: [ADMIN], fail: o.fail});
-  const d = {env: {...env(db), ...(o.off ? {} : {WALLET_SECRET: SECRET})}, db, tg, client: core.client} as any;
-  const web = mockFetch({});
-  let n = 0;
-  const say = (text: string, from = USER) => handleUpdate(d, {message: {message_id: ++n, chat: {id: from, type: "private"}, from: {id: from}, text}});
-  const tap = (data: string, extra: any = {}) => handleUpdate(d, {callback_query: {id: `q${++n}`, from: {id: USER}, data, message: {message_id: 9, chat: {id: USER, type: "private"}, photo: [1]}, ...extra}});
-  const wallet = async (id = USER) => (await db.prepare("SELECT address FROM trade_users WHERE user_id = ?").bind(String(id)).first<{address: string}>())?.address.toLowerCase();
-  const texts = () => calls.filter((c) => c.method !== "answerCallbackQuery").map((c) => String(c.body.text ?? c.body.caption ?? ""));
-  /** Taps the newest "Yes, send it". */
-  const yes = () => tap(/t:wok:[0-9a-f]{8}/.exec(JSON.stringify(calls.filter((c) => /t:wok/.test(JSON.stringify(c.body))).at(-1)!.body))![0]);
-  const fund = async (v: string) => {
-    await say("/trade");
-    core.s.core.set((await wallet())!, parseEther(v));
-  };
-  return {d, db, calls, s: core.s, say, tap, yes, wallet, texts, fund, web, trades: async () => (await db.prepare("SELECT * FROM trades ORDER BY id").all<Trade>()).results};
-}
-const st = (side: "b" | "s", amt: string, slip = 500, w = 1) => ({token: TOKEN, side, amt, slip, w});
 
 test("trading tables = migration 0006", () => {
   const strip = (x: string) => x.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
   assert.equal(strip(TRADE_TABLES), strip(readFileSync(new URL("../migrations/0006_trade.sql", import.meta.url), "utf8")));
   assert.equal(strip(WALLET_TABLES), strip(readFileSync(new URL("../migrations/0007_wallets.sql", import.meta.url), "utf8")));
   assert.equal(strip(REFER_TABLES), strip(readFileSync(new URL("../migrations/0008_referrals.sql", import.meta.url), "utf8")));
+  assert.equal(strip(FLEET_TABLES), strip(readFileSync(new URL("../migrations/0009_fleet.sql", import.meta.url), "utf8")));
 });
 
 test("wallet keys: encrypted, tied to their wallet and secret, never saved in plain", async () => {
@@ -643,7 +531,7 @@ test("people from before keep their wallet, trades and old buttons: all of it is
   }
 });
 
-test("new wallets: up to 5, a tap that comes twice makes one, each with its own encrypted key", async () => {
+test("new wallets: up to 20, a tap that comes twice makes one, each with its own encrypted key", async () => {
   const x = setup();
   try {
     await x.say("/wallet");
@@ -653,16 +541,16 @@ test("new wallets: up to 5, a tap that comes twice makes one, each with its own 
     assert.equal((await listed(x)).length, 1);
     await x.tap("t:wn:4");
     assert.equal((await listed(x)).length, 1, "no gaps");
-    for (const n of [3, 4, 5, 6]) await x.tap(`t:wn:${n}`);
+    for (let n = 3; n <= 21; n++) await x.tap(`t:wn:${n}`);
     const ws = await listed(x);
-    assert.equal(ws.length, 4);
+    assert.equal(ws.length, 19);
     const all = [(await x.wallet())!, ...ws];
-    assert.equal(new Set(all).size, 5);
+    assert.equal(new Set(all).size, 20);
     const last = x.calls.filter((c) => c.body.text && /trading wallets/.test(c.body.text)).at(-1)!;
     assert.ok(!/New wallet/.test(JSON.stringify(last.body.reply_markup)), "no button at the limit");
     assert.match(last.body.text, /You trade with <b>Wallet 1/, "a new wallet is not picked by itself");
     const saved = JSON.stringify((await x.db.prepare("SELECT * FROM trade_wallets").all()).results);
-    for (let n = 1; n <= 5; n++) {
+    for (const n of [1, 2, 9, 10, 20]) {
       await x.tap(`t:key2:${n}`);
       assert.equal(privateKeyToAccount(keyIn(x)).address.toLowerCase(), all[n - 1]);
       assert.ok(!saved.includes(keyIn(x).slice(2)));
@@ -699,7 +587,7 @@ test("a card trades with its own wallet, also after switching; fee, profit and p
     assert.match(card.body.caption, /👛 Wallet 2: 300 CORE/);
     assert.ok(!/PnL/.test(card.body.caption), "wallet 1's profit isn't shown here");
     assert.match(card.body.reply_markup, /✓ 👛 2/);
-    for (const row of JSON.parse(card.body.reply_markup).inline_keyboard) for (const b of row) if (b.callback_data) assert.ok(b.callback_data.length <= 64 && (!/^t:[a-z]:/.test(b.callback_data) || b.text === "👛 1" || b.callback_data.endsWith(":2")), b.text);
+    for (const row of JSON.parse(card.body.reply_markup).inline_keyboard) for (const b of row) if (b.callback_data) assert.ok(b.callback_data.length <= 64 && (!/^t:[a-z]:/.test(b.callback_data) || b.text === "👛 1" || b.text.startsWith("🚗") || b.callback_data.endsWith(":2")), b.text);
     await x.tap(pack("g", st("b", "50", 500, 2)));
     assert.deepEqual(x.s.sent.slice(2).map((t) => t.from), [two, two]);
     assert.equal(x.s.core.get(two), 250n * E18);
@@ -1086,7 +974,7 @@ test("import: the key message is deleted first, the key is only saved encrypted,
   }
 });
 
-test("import: a phrase, an address or a wrong key is refused and deleted; twice, or a sixth, adds nothing", async () => {
+test("import: a phrase, an address or a wrong key is refused and deleted; twice, or one over the limit, adds nothing", async () => {
   const x = setup();
   const gone = () => x.calls.filter((c) => c.method === "deleteMessage").length;
   try {
@@ -1111,15 +999,15 @@ test("import: a phrase, an address or a wrong key is refused and deleted; twice,
     await x.tap("t:wi");
     await x.say(first);
     assert.ok(x.texts().some((t) => /it is <b>Wallet 1/.test(t)));
-    for (const n of [3, 4, 5]) await x.tap(`t:wn:${n}`);
+    await x.tap("t:ft20");
     await x.tap("t:wi");
-    assert.match(x.texts().at(-1)!, /already have 5 wallets/);
+    assert.match(x.texts().at(-1)!, /already have 20 wallets/);
     // A key sent without being asked: deleted, not used.
     const n = gone();
     await x.say(`0x${"6f".repeat(32)}`);
     assert.equal(gone(), n + 1);
     assert.match(x.texts().at(-1)!, /looks like a private key/);
-    assert.equal((await listed(x)).length, 4);
+    assert.equal((await listed(x)).length, 19);
     // Cancel ends the question.
     await setPending(x.db, USER, {t: "key"});
     await x.tap("t:wal");

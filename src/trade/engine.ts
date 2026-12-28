@@ -144,8 +144,8 @@ export function plainError(e: unknown): string {
 
 const lockName = (user: string) => `trade:${user}`;
 /** One trade at a time per person. */
-export async function withLock<T>(db: D1Database, user: string, run: () => Promise<T>, busy: () => T | Promise<T>): Promise<T> {
-  if (!(await takeLock(db, lockName(user), 90_000))) return busy();
+export async function withLock<T>(db: D1Database, user: string, run: () => Promise<T>, busy: () => T | Promise<T>, ttlMs = 90_000): Promise<T> {
+  if (!(await takeLock(db, lockName(user), ttlMs))) return busy();
   try {
     return await run();
   } finally {
@@ -221,8 +221,8 @@ async function record(d: TradeDeps, req: string, u: TradeUser, t: Pick<Trade, "s
 }
 
 /** Marks a tap as taken. Telegram can deliver the same tap twice; only the first one counts. */
-export async function claimTap(d: TradeDeps, req: string, user: string, w: number, side: Trade["side"]): Promise<boolean> {
-  const r = await d.db.prepare("INSERT OR IGNORE INTO trades (req, user_id, w, side, created_at) VALUES (?, ?, ?, ?, ?)").bind(req, user, w, side, d.now ?? Date.now()).run();
+export async function claimTap(d: TradeDeps, req: string, user: string, w: number, side: Trade["side"], job = ""): Promise<boolean> {
+  const r = await d.db.prepare("INSERT OR IGNORE INTO trades (req, user_id, w, side, job, created_at) VALUES (?, ?, ?, ?, ?, ?)").bind(req, user, w, side, job, d.now ?? Date.now()).run();
   return (r.meta?.changes ?? 0) > 0;
 }
 
@@ -307,9 +307,10 @@ export async function maxSend(d: TradeDeps, u: TradeUser): Promise<bigint> {
   return left > 0n ? left : 0n;
 }
 
-export async function withdraw(d: TradeDeps, u: TradeUser, o: {req: string; to: string; amount: bigint; messageId: number | null}): Promise<Trade> {
+/** `minNonce`: when this wallet has just sent something the network may not count yet. */
+export async function withdraw(d: TradeDeps, u: TradeUser, o: {req: string; to: string; amount: bigint; messageId: number | null}, minNonce = 0): Promise<Trade> {
   if (o.amount <= 0n || o.amount > (await maxSend(d, u))) throw new TradeError("Not enough CORE for this and the network fee.");
-  const signed = await sign(d, u, {to: o.to as Hex, value: o.amount});
+  const signed = await sign(d, u, {to: o.to as Hex, value: o.amount}, minNonce);
   const t = await record(d, o.req, u, {side: "withdraw", token: "", symbol: "CORE", decimals: 18, route: o.to, core: String(o.amount), tokens: "0", fee: "0"}, signed, o.messageId);
   if (!(await broadcast(d.client, signed.raw))) {
     await fail(d.db, t.id);

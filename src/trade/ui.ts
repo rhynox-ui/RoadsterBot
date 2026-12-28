@@ -25,7 +25,7 @@ export const MAX_SLIP = 5000;
 /** Telegram allows 64 characters. No wallet number at the end = wallet 1, so cards from before stay right. */
 export const pack = (op: string, s: State) => `t:${op}:${s.token.slice(2)}:${s.side}:${s.amt}:${s.slip}${s.w > 1 ? `:${s.w}` : ""}`;
 export function unpack(data: string): {op: string; s: State} | null {
-  const m = /^t:([a-z]):([0-9a-f]{40}):([bs]):(\d{0,7}(?:\.\d{1,6})?):(\d{1,4})(?::([2-9]))?$/.exec(data);
+  const m = /^t:([a-z]):([0-9a-f]{40}):([bs]):(\d{0,7}(?:\.\d{1,6})?):(\d{1,4})(?::([2-9]|1\d|20))?$/.exec(data);
   if (!m || m[4].length > 9 || Number(m[5]) > MAX_SLIP) return null;
   if (m[3] === "s" && m[4] && !(Number.isInteger(Number(m[4])) && Number(m[4]) >= 1 && Number(m[4]) <= 100)) return null;
   return {op: m[1], s: {token: `0x${m[2]}`, side: m[3] as "b" | "s", amt: m[4], slip: Number(m[5]), w: Number(m[6] ?? 1)}};
@@ -67,6 +67,9 @@ export interface CardData {
   /** How many wallets the person has. */
   wallets: number;
 }
+
+/** Buttons in rows. Telegram shows at most eight in one row. */
+export const grid = <T>(btns: T[], per: number): T[][] => Array.from({length: Math.ceil(btns.length / per)}, (_, r) => btns.slice(r * per, (r + 1) * per));
 
 export const walletName = (n: number) => `Wallet ${n}`;
 
@@ -116,6 +119,13 @@ export function cardText(c: CardData): string {
   return lines.join("\n");
 }
 
+/** Up to five wallets side by side, more with arrows. */
+function walletRow(s: State, wallets: number): Btn[] {
+  const to = (text: string, w: number): Btn => ({text, callback_data: pack("w", {...s, amt: "", w})});
+  if (wallets <= 5) return Array.from({length: wallets}, (_, k) => to(`${s.w === k + 1 ? "✓ " : ""}👛 ${k + 1}`, k + 1));
+  return [to("◀️", s.w > 1 ? s.w - 1 : wallets), to(`👛 ${s.w} of ${wallets}`, s.w), to("▶️", s.w < wallets ? s.w + 1 : 1)];
+}
+
 export function cardButtons(i: Info, s: State, site: string, has: boolean, wallets = 1): Markup {
   const buy = s.side === "b";
   const to = (text: string, on: boolean, next: Partial<State>): Btn => ({text: `${on ? "✓ " : ""}${text}`, callback_data: pack("c", {...s, ...next})});
@@ -128,7 +138,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
         {text: buy ? "🟢 BUY ✓" : "🟢 BUY", callback_data: pack("c", {...s, side: "b", amt: buy ? s.amt : ""})},
         {text: buy ? `🔴 SELL${has ? "" : " 🔒"}` : "🔴 SELL ✓", callback_data: pack("c", {...s, side: "s", amt: buy ? "" : s.amt})},
       ],
-      ...(wallets > 1 ? [Array.from({length: wallets}, (_, k): Btn => ({text: `${s.w === k + 1 ? "✓ " : ""}👛 ${k + 1}`, callback_data: pack("w", {...s, amt: "", w: k + 1})}))] : []),
+      ...(wallets > 1 ? [walletRow(s, wallets), [{text: "🚗 Use many wallets at once", callback_data: pack("f", {...s, amt: "", w: 1})}]] : []),
       opts,
       [{text: own ? `✓ ${s.amt}${buy ? " CORE" : "%"} ✏️` : "✏️ Custom", callback_data: pack("x", s)}],
       [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
@@ -158,6 +168,7 @@ export const MENU: Markup = {
     [{text: "💰 Buy", callback_data: "t:buy"}, {text: "📊 Positions", callback_data: "t:pos"}],
     [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "⚙️ Settings", callback_data: "t:set"}],
     [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
+    [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
     [{text: "🎁 Refer & earn", callback_data: "t:ref"}],
     [{text: "🔔 Group bot: buy alerts & raids", callback_data: "t:alerts"}],
     [{text: "🌐 Roadster", url: "https://roadsterx.site/"}, {text: "❓ Help", callback_data: "t:help"}],
@@ -181,7 +192,8 @@ export const HELP = [
   "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
   "",
   "📤 Withdraw sends your CORE or any token to any wallet.",
-  "👛 Wallet → ➕ New wallet: have up to 5 wallets, and tap one to trade with it.",
+  "👛 Wallet → ➕ New wallet: have up to 20 wallets, and tap one to trade with it.",
+  "🚗 My fleet (/fleet): tick many wallets, then buy, sell or send with all of them at once. Distribute shares CORE from one wallet to the others.",
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
@@ -223,10 +235,11 @@ export const walletsText = (ws: {n: number; address: string; bal: bigint}[], on:
     "📤 Withdraw, 🔑 Export key and 📊 Positions are for the wallet you trade with.",
   ].join("\n");
 export const walletButtons = (count: number, on: number, max: number): Markup => {
-  const pick = count > 1 ? Array.from({length: count}, (_, k): Btn => ({text: `${on === k + 1 ? "✓ " : ""}${walletName(k + 1)}`, callback_data: `t:wu:${k + 1}`})) : [];
+  const pick = count > 1 ? Array.from({length: count}, (_, k): Btn => ({text: `${on === k + 1 ? "✓ " : ""}${count > 6 ? k + 1 : walletName(k + 1)}`, callback_data: `t:wu:${k + 1}`})) : [];
   return {
     inline_keyboard: [
-      ...[pick.slice(0, 3), pick.slice(3)].filter((r) => r.length),
+      ...grid(pick, count > 6 ? 5 : 3),
+      [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
       ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
       [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
       [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN],

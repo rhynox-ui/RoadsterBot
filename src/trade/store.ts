@@ -1,4 +1,4 @@
-// Trading data: up to five wallets per person, and every trade. Balances always come from the chain; cost and profit are
+// Trading data: up to twenty wallets per person, and every trade. Balances always come from the chain; cost and profit are
 // worked out from the trades, so a trade can never be counted twice.
 import {generatePrivateKey, privateKeyToAccount} from "viem/accounts";
 import {getMeta, setMeta} from "../db";
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS trade_logos (
 );
 `;
 
-/** Kept equal to migrations/0007 by a test. Wallet 1 stays in trade_users; 2 to 5 are here. */
+/** Kept equal to migrations/0007 by a test. Wallet 1 stays in trade_users; the others are here. */
 export const WALLET_TABLES = `
 CREATE TABLE IF NOT EXISTS trade_wallets (
   user_id TEXT NOT NULL,
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS trade_active (
   n INTEGER NOT NULL
 );
 `;
-export const MAX_WALLETS = 5;
+export const MAX_WALLETS = 20;
 
 /** Kept equal to migrations/0008 by a test. */
 export const REFER_TABLES = `
@@ -71,9 +71,37 @@ CREATE TABLE IF NOT EXISTS trade_refs (
 CREATE INDEX IF NOT EXISTS trade_refs_by ON trade_refs(ref_by);
 `;
 
+/** Kept equal to migrations/0009 by a test. */
+export const FLEET_TABLES = `
+CREATE TABLE IF NOT EXISTS fleet_sel (
+  user_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (user_id, n)
+);
+CREATE TABLE IF NOT EXISTS fleet_jobs (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  plan TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open',
+  told INTEGER NOT NULL DEFAULT 0,
+  message_id INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fleet_one_open ON fleet_jobs(user_id) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS fleet_items (
+  job TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  amt TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'wait',
+  note TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (job, n)
+);
+`;
+
 /** Columns added to `trades` later. The defaults are right for every older trade: wallet 1, nobody referred them. */
 const MORE_COLUMNS: Record<string, string> = {
   w: "INTEGER NOT NULL DEFAULT 1",
+  job: "TEXT NOT NULL DEFAULT ''",
   ref_by: "TEXT NOT NULL DEFAULT ''",
   ref_fee: "TEXT NOT NULL DEFAULT '0'",
   ref_state: "TEXT NOT NULL DEFAULT ''",
@@ -86,7 +114,7 @@ const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
   const have = new Set(((await db.prepare("SELECT name FROM pragma_table_info('trades')").all<{name: string}>()).results ?? []).map((c) => c.name));
   for (const [name, type] of Object.entries(MORE_COLUMNS)) {
     if (have.has(name)) continue;
@@ -111,6 +139,8 @@ export interface Trade {
   user_id: string;
   /** The wallet that made it. */
   w: number;
+  /** The fleet order it is a part of ("" = a trade of its own). */
+  job: string;
   /** Who brought this trader ("" = nobody), and their part of the fee in wei. */
   ref_by: string;
   ref_fee: string;
@@ -179,6 +209,21 @@ export async function walletsOf(db: D1Database, id: number | string): Promise<{n
 export async function addWallet(db: D1Database, env: Env, id: number, n: number, now = Date.now()): Promise<boolean> {
   if (n > MAX_WALLETS || n !== (await walletsOf(db, id)).length + 1) return false;
   return saveWallet(db, env, id, n, generatePrivateKey(), now);
+}
+
+/** Makes the wallets that are missing to have `total`. Gives how many were made. */
+export async function addWallets(db: D1Database, env: Env, id: number, total: number, now = Date.now()): Promise<number> {
+  const have = (await walletsOf(db, id)).length;
+  const want = Math.min(total, MAX_WALLETS);
+  if (have >= want) return 0;
+  await checkSecret(db, env);
+  const rows = Array.from({length: want - have}, (_, i) => {
+    const key = generatePrivateKey();
+    const address = privateKeyToAccount(key).address;
+    return db.prepare("INSERT OR IGNORE INTO trade_wallets (user_id, n, address, enc, created_at) VALUES (?, ?, ?, ?, ?)").bind(String(id), have + i + 1, address, encryptKey(secretOf(env), key, address), now);
+  });
+  // A second tap at the same time finds the numbers taken and changes nothing.
+  return (await db.batch(rows)).reduce((a, r) => a + (r.meta?.changes ?? 0), 0);
 }
 
 async function saveWallet(db: D1Database, env: Env, id: number, n: number, key: `0x${string}`, now: number): Promise<boolean> {
@@ -251,7 +296,14 @@ export type Pending =
   | {t: "wtoken"; w?: number}
   | {t: "to"; token?: string; w?: number}
   | {t: "wamount"; to: string; token?: string; w?: number}
-  | {t: "wok"; to: string; amount: string; token?: string; w?: number; k?: string};
+  | {t: "wok"; to: string; amount: string; token?: string; w?: number; k?: string}
+  // My fleet (fleet.ts). token "" = CORE.
+  | {t: "fleetca"; side: "b" | "s"}
+  | {t: "fleetamt" | "fleetslip" | "fleeteach"; state: string}
+  | {t: "fleetcoin"}
+  | {t: "fleetto"; token: string}
+  | {t: "fleetsend"; token: string; to: string}
+  | {t: "fleetshare"; from: number};
 
 const PENDING_MS = 10 * 60_000;
 export const setPending = (db: D1Database, id: number, p: Pending, now = Date.now()) => setMeta(db, `tp:${id}`, JSON.stringify(p), now);
@@ -319,6 +371,6 @@ export async function maybeHeld(db: D1Database, user: string): Promise<string[]>
 }
 
 /** Tokens the person traded here, newest first. From any of their wallets: they can send tokens from one to another. */
-async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
+export async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
   return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user).all<{token: string}>()).results ?? []).map((r) => r.token);
 }
