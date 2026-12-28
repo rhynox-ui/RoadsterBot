@@ -1,5 +1,6 @@
 // Telegram side: group commands, the private setup chat and the settings buttons.
 import type {PublicClient} from "viem";
+import {botUsername} from "./botname";
 import {isAddress} from "./chain";
 import {chatWatches, getMeta, setMeta} from "./db";
 import type {Env} from "./env";
@@ -66,15 +67,6 @@ export const deepLink = (bot: string, kind: "g" | "s", chatId: string) => `https
 export function parseStart(arg: string | undefined): {kind: "g" | "s"; chat: string} | null {
   const m = /^([gs])(-?\d{1,20})$/.exec(arg ?? "");
   return m ? {kind: m[1] as "g" | "s", chat: m[2]} : null;
-}
-
-async function botUsername(d: Deps): Promise<string> {
-  const row = await getMeta(d.db, "bot_username");
-  if (row?.value) return row.value;
-  const r = await d.tg.call<{username: string}>("getMe", {});
-  const u = r.ok && r.result?.username ? r.result.username : "";
-  if (u) await setMeta(d.db, "bot_username", u);
-  return u;
 }
 
 async function isAdmin(d: Deps, chatId: string, userId: number | undefined): Promise<boolean> {

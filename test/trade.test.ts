@@ -9,7 +9,7 @@ import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
-import {ensureTradeTables, position, setPending, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
+import {ensureTradeTables, position, setPending, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, pack, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
@@ -125,6 +125,7 @@ test("trading tables = migration 0006", () => {
   const strip = (x: string) => x.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
   assert.equal(strip(TRADE_TABLES), strip(readFileSync(new URL("../migrations/0006_trade.sql", import.meta.url), "utf8")));
   assert.equal(strip(WALLET_TABLES), strip(readFileSync(new URL("../migrations/0007_wallets.sql", import.meta.url), "utf8")));
+  assert.equal(strip(REFER_TABLES), strip(readFileSync(new URL("../migrations/0008_referrals.sql", import.meta.url), "utf8")));
 });
 
 test("wallet keys: encrypted, tied to their wallet and secret, never saved in plain", async () => {
@@ -768,6 +769,148 @@ test("withdraw leaves the wallet it was asked for, also when another is picked m
     await x.tap("t:wd");
     await x.tap("t:to:1");
     assert.match(x.texts().at(-1)!, /can't be sent to that address/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+/* ---------- refer & earn ---------- */
+
+const FRIEND = 77;
+/** FRIEND shares their link; returns its code and their wallet. */
+async function friend(x: ReturnType<typeof setup>, id = FRIEND) {
+  await x.say("/referral", id);
+  const code = /start=r_([0-9a-f]{10})</.exec(x.texts().at(-1)!)![1];
+  return {code, wallet: (await x.wallet(id))!};
+}
+
+test("referral: 20% of the fee goes straight to the friend's wallet on every buy and sell; the trader pays no more", async () => {
+  const x = setup();
+  try {
+    const f = await friend(x);
+    assert.ok(!x.texts().at(-1)!.includes(String(FRIEND)), "the link doesn't show a Telegram id");
+    await x.say(`/start r_${f.code}`);
+    assert.ok(x.texts().some((t) => /joined with a friend's link/.test(t)));
+    assert.match(x.texts().at(-1)!, /Roadster Trade/, "the normal menu follows");
+    await x.fund("1000");
+    await x.tap(pack("g", st("b", "100")));
+    const w = (await x.wallet())!;
+    assert.equal(x.s.core.get(w), 900n * E18);
+    assert.equal(x.s.core.get(FEE_WALLET), (E18 * 80n) / 100n);
+    assert.equal(x.s.core.get(f.wallet), (E18 * 20n) / 100n);
+    await x.tap(pack("g", st("s", "100")));
+    const fee = (99n * E18 * 990n * 99n) / 100_000n / 100n;
+    const share = (fee * 20n) / 100n;
+    assert.equal(x.s.core.get(f.wallet), E18 / 5n + share);
+    assert.equal(x.s.core.get(FEE_WALLET), (E18 * 80n) / 100n + fee - share);
+    assert.deepEqual((await x.trades()).map((t) => [t.ref_by, t.ref_state]), [[String(FRIEND), "paid"], [String(FRIEND), "paid"]]);
+    // One message for both, then quiet; nothing is sent again.
+    const sent = x.s.sent.length;
+    for (let i = 0; i < 3; i++) await tradeCron(x.d);
+    assert.equal(x.s.sent.length, sent);
+    const told = x.calls.filter((c) => /You earned/.test(c.body.text ?? ""));
+    assert.equal(told.length, 1);
+    assert.equal(told[0].body.chat_id, String(FRIEND));
+    assert.match(told[0].body.text, /from 2 trades/);
+    await x.say("/referral", FRIEND);
+    assert.match(x.texts().at(-1)!, /Joined: <b>1<\/b> • Trading: <b>1<\/b>[\s\S]*Earned: <b>0\.39/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("referral: only the first link, only before the first trade, never yourself or each other, no made-up codes", async () => {
+  const x = setup();
+  try {
+    const a = await friend(x);
+    const b = await friend(x, 78);
+    const by = async (id: number) => (await x.db.prepare("SELECT ref_by FROM trade_refs WHERE user_id = ?").bind(String(id)).first<{ref_by: string}>())?.ref_by ?? "";
+    await x.say(`/start r_${a.code}`, FRIEND);
+    assert.equal(await by(FRIEND), "", "not your own");
+    await x.say("/start r_0000000000");
+    assert.equal(await by(USER), "");
+    await x.say(`/start r_${a.code}`);
+    await x.say(`/start r_${b.code}`);
+    assert.equal(await by(USER), String(FRIEND), "the first one counts");
+    await x.say(`/start r_${a.code}`, 78);
+    await x.say(`/start r_${b.code}`, FRIEND);
+    assert.equal(await by(FRIEND), "", "not each other");
+    await x.db.prepare("INSERT INTO trades (req, user_id, side, status, created_at) VALUES ('t', '90', 'buy', 'done', 1)").run();
+    await x.say(`/start r_${a.code}`, 90);
+    assert.equal(await by(90), "", "already traded here");
+    // Without a friend the whole fee stays with the project.
+    await x.say("/trade", 91);
+    assert.equal(await by(91), "");
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("referral: a share the network lost or was slow with is made again with the same number, never paid twice", async () => {
+  const x = setup();
+  const real = Date.now;
+  let skew = 0;
+  try {
+    const f = await friend(x);
+    await x.say(`/start r_${f.code}`);
+    await x.fund("1000");
+    const send = x.d.client.sendRawTransaction;
+    let lose = true;
+    const lost: any[] = [];
+    Date.now = () => real() + skew;
+    x.d.client.sendRawTransaction = async (q: any) => {
+      const tx = parseTransaction(q.serializedTransaction);
+      if (lose && tx.to!.toLowerCase() === f.wallet) {
+        lost.push(tx);
+        skew += 20_000; // past the wait for the receipt
+        return keccak256(q.serializedTransaction);
+      }
+      return send(q);
+    };
+    await x.tap(pack("g", st("b", "100")));
+    assert.deepEqual([(await x.trades())[0].status, (await x.trades())[0].ref_state, lost.length], ["done", "sent", 1]);
+    await tradeCron(x.d);
+    assert.equal(lost.length, 1, "waits first");
+    skew += 6 * 60_000;
+    lose = false;
+    await Promise.all([tradeCron(x.d), tradeCron(x.d)]);
+    assert.equal(x.s.sent.at(-1).nonce, lost[0].nonce);
+    for (let i = 0; i < 3; i++) (skew += 6 * 60_000), await tradeCron(x.d);
+    assert.equal(x.s.core.get(f.wallet), E18 / 5n);
+    assert.equal((await x.trades())[0].ref_state, "told");
+    // Refused outright (nothing left for the network fee): tried again later, once it can.
+    let refuse = true;
+    x.d.client.sendRawTransaction = async (q: any) => {
+      if (refuse && parseTransaction(q.serializedTransaction).to!.toLowerCase() === f.wallet) throw new Error("insufficient funds for gas");
+      return send(q);
+    };
+    await x.tap(pack("g", st("b", "100")));
+    assert.equal((await x.trades())[1].ref_state, "due");
+    refuse = false;
+    await tradeCron(x.d);
+    assert.equal(x.s.core.get(f.wallet), (E18 * 2n) / 5n);
+    assert.equal(x.s.core.get(FEE_WALLET), (E18 * 160n) / 100n);
+  } finally {
+    Date.now = real;
+    x.web.restore();
+  }
+});
+
+test("referral: tiny trades have no share, and it is paid from the wallet that traded", async () => {
+  const x = setup();
+  try {
+    const f = await friend(x);
+    await x.say(`/start r_${f.code}`);
+    await x.fund("10");
+    await x.tap(pack("g", st("b", "0.5")));
+    assert.equal(x.s.core.get(f.wallet), undefined);
+    assert.equal(x.s.core.get(FEE_WALLET), E18 / 200n, "the project gets all of it");
+    await x.tap("t:wn:2");
+    const [two] = await listed(x);
+    x.s.core.set(two, 200n * E18);
+    await x.tap(pack("g", st("b", "100", 500, 2)));
+    assert.equal(x.s.core.get(f.wallet), E18 / 5n);
+    assert.equal(x.s.core.get(two), 100n * E18);
   } finally {
     x.web.restore();
   }

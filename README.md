@@ -92,6 +92,7 @@ and last week's top three. At most 5 posts a day, one a minute, none during a ra
   LFGSwap and SushiSwap v2. Not included: v3-style pools (SushiSwap v3, IceCreamSwap v3, COREx, Molten).
 - Each person gets a wallet, and can add more (up to 5) and switch between them. Every card, trade, fee and withdrawal stays with the wallet it was opened for. Each key is saved encrypted (AES-256-GCM) and can be exported. The bot never asks for a key.
 - Bot fee: 1% of each buy and sell, at most $60, to the project wallet. `TRADE_FEE_BPS` changes it (100 = 1%, 0 = none).
+- Refer & earn (`/referral`, link `?start=r_<code>`): 20% of the bot fee of each trade goes from the trader's wallet straight to the wallet of whoever brought them, right after the trade. Only for people who haven't traded here yet; the first link counts.
 - One tap is at most one transaction. A trade that was cut off is finished by the every-minute job, never sent again.
 - Trading has its own code (`src/trade`), tables and buttons. If it is off or fails, alerts, raids and protection keep running.
 - Logos: memeko or the Roadster site, else CoinGecko / GeckoTerminal, else an icon made from the address.

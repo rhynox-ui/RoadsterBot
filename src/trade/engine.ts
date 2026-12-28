@@ -15,6 +15,10 @@ export const GAS_RESERVE = 10n ** 17n;
 /** The bot fee goes here (the Roadster dev wallet). */
 export const FEE_WALLET = "0xf07becc2401a646fff10d10b969ef18b03582e88";
 const FEE_CAP_USD = 60;
+/** Part of the bot fee for whoever brought the trader. */
+export const REF_PERCENT = 20n;
+/** Smaller shares (a trade under 1 CORE) aren't worth their network fee. */
+const REF_MIN = 2n * 10n ** 15n;
 /** A trade without an answer from the chain after this long is over. */
 export const LOST_MS = 5 * 60_000;
 
@@ -155,7 +159,7 @@ async function gasPriceNow(client: PublicClient) {
 }
 
 /** Signs first and gives the hash before anything is sent, so a trade is always on record. */
-async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1): Promise<{raw: Hex; hash: Hex; nonce: number}> {
+async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1, exact?: number): Promise<{raw: Hex; hash: Hex; nonce: number}> {
   const account = privateKeyToAccount(walletKey(d.env, u));
   let gas = 0n;
   for (let i = 1; ; i++) {
@@ -169,7 +173,7 @@ async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?
     }
   }
   const [count, gasPrice] = await Promise.all([d.client.getTransactionCount({address: u.address, blockTag: "pending"}), gasPriceNow(d.client)]);
-  const nonce = Math.max(count, minNonce);
+  const nonce = exact ?? Math.max(count, minNonce);
   const raw = await account.signTransaction({type: "legacy", chainId: CHAIN_ID, nonce, gasPrice, gas: tx.data ? (gas * 13n) / 10n : gas, to: tx.to, data: tx.data, value: tx.value ?? 0n});
   return {raw, hash: keccak256(raw), nonce};
 }
@@ -373,21 +377,57 @@ export async function settle(d: TradeDeps, t: Trade, waitMs: number): Promise<{s
     core = got.core;
     fee = await feeOn(d, core);
   }
+  const by = (await d.db.prepare("SELECT ref_by FROM trade_refs WHERE user_id = ?").bind(t.user_id).first<{ref_by: string}>())?.ref_by ?? "";
+  const part = by ? (fee * REF_PERCENT) / 100n : 0n;
+  const share = part >= REF_MIN ? part : 0n;
   const u = await d.db
-    .prepare("UPDATE trades SET status = 'done', core = ?, tokens = ?, fee = ?, fee_state = ? WHERE id = ? AND status = 'sent'")
-    .bind(String(core), String(got.tokens), String(fee), fee > 0n ? "due" : "", t.id)
+    .prepare("UPDATE trades SET status = 'done', core = ?, tokens = ?, fee = ?, fee_state = ?, ref_by = ?, ref_fee = ?, ref_state = ? WHERE id = ? AND status = 'sent'")
+    .bind(String(core), String(got.tokens), String(fee), fee > 0n ? "due" : "", share ? by : "", String(share), share ? "due" : "", t.id)
     .run();
   return again("done", (u.meta?.changes ?? 0) > 0);
 }
 
-/** Pays the bot fee of a finished trade. Marked before sending, so it can't be taken twice. */
-export async function payFee(d: TradeDeps, t: Trade): Promise<void> {
-  const fee = BigInt(t.fee);
-  if (t.status !== "done" || t.fee_state !== "due" || fee <= 0n) return;
+/** Pays the bot fee of a finished trade. Marked before sending, so it can't be taken twice. True once the chain has it. */
+export async function payFee(d: TradeDeps, t: Trade): Promise<boolean> {
+  // The referrer's part goes to them, see payRef.
+  const fee = BigInt(t.fee) - BigInt(t.ref_fee);
+  if (t.status !== "done" || t.fee_state !== "due" || fee <= 0n) return false;
   const c = await d.db.prepare("UPDATE trades SET fee_state = 'sent' WHERE id = ? AND fee_state = 'due'").bind(t.id).run();
-  if (!(c.meta?.changes ?? 0)) return;
+  if (!(c.meta?.changes ?? 0)) return false;
   const user = (await getUser(d.db, t.user_id, t.w))!;
   const s = await sign(d, user, {to: FEE_WALLET, value: fee}, (t.nonce ?? -1) + 1, 3);
   await broadcast(d.client, s.raw);
-  await receipt(d.client, s.hash, 8_000);
+  return !!(await receipt(d.client, s.hash, 8_000));
+}
+
+/**
+ * Sends the referrer's part of a finished trade from the trader's wallet to the referrer's wallet 1. Run it under the
+ * trader's lock. The hash is saved before sending. If the network lost the transaction it is made again with the same
+ * number (nonce), and the chain accepts a number only once, so it can't be paid twice.
+ */
+export async function payRef(d: TradeDeps, id: number): Promise<void> {
+  const t = await d.db.prepare("SELECT * FROM trades WHERE id = ?").bind(id).first<Trade>();
+  if (!t || t.status !== "done" || t.fee_state === "due" || (t.ref_state !== "due" && t.ref_state !== "sent")) return;
+  const now = d.now ?? Date.now();
+  const [from, to] = await Promise.all([getUser(d.db, t.user_id, t.w), getUser(d.db, t.ref_by, 1)]);
+  if (!from || !to) return;
+  const paid = () => d.db.prepare("UPDATE trades SET ref_state = 'paid' WHERE id = ? AND ref_state = 'sent'").bind(t.id).run();
+  let exact: number | undefined;
+  if (t.ref_state === "sent") {
+    const r = await receipt(d.client, t.ref_hash!, 0);
+    if (r?.status === "success") return void (await paid());
+    if (!r) {
+      if (now - (t.ref_at ?? 0) < LOST_MS) return;
+      // Its number is used but there is no receipt: it can't be told what happened, so nothing more is sent.
+      if ((await d.client.getTransactionCount({address: from.address, blockTag: "latest"})) > t.ref_nonce!) return;
+      exact = t.ref_nonce!;
+    }
+  }
+  const s = await sign(d, from, {to: to.address, value: BigInt(t.ref_fee)}, (t.nonce ?? -1) + 1, 2, exact);
+  const save = () => d.db.prepare("UPDATE trades SET ref_state = 'sent', ref_hash = ?, ref_nonce = ?, ref_at = ? WHERE id = ?").bind(s.hash, s.nonce, now, t.id).run();
+  // Made again: when it is refused, the first one is still waiting somewhere, so its record stays.
+  if (exact !== undefined) return void ((await broadcast(d.client, s.raw)) && (await save()));
+  await save();
+  if (!(await broadcast(d.client, s.raw))) return void (await d.db.prepare("UPDATE trades SET ref_state = 'due' WHERE id = ? AND ref_hash = ?").bind(t.id, s.hash).run());
+  if ((await receipt(d.client, s.hash, 8_000))?.status === "success") await paid();
 }

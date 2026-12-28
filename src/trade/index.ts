@@ -6,10 +6,11 @@ import {getMeta, setMeta} from "../db";
 import {esc} from "../format";
 import {coreUsd, ensureToken, searchMemeko} from "../market";
 import type {Telegram} from "../telegram";
-import {balances, claimTap, feeBps, maxSend, openTrade, payFee, plainError, quote, settle, trade, tokenAbi, withdraw, withLock, type TradeDeps} from "./engine";
+import {balances, claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, withdraw, withLock, type TradeDeps} from "./engine";
 import {sendCard, tokenInfo} from "./info";
 import {addWallet, clearPending, ensureTradeTables, getPending, getUser, MAX_WALLETS, positionOf, setPending, tradedTokens, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, type Ref} from "./route";
+import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
 
 export {tradeOn} from "./store";
@@ -24,6 +25,7 @@ export const PRIVATE_COMMANDS = [
   {command: "positions", description: "Your tokens and profit"},
   {command: "wallet", description: "Your trading wallet"},
   {command: "withdraw", description: "Send CORE out"},
+  {command: "referral", description: "Bring friends, earn 20% of the fee"},
   {command: "add", description: "Group bot: buy alerts and raids"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
   {command: "help", description: "How it works"},
@@ -89,6 +91,11 @@ async function wallet(d: Deps, u: TradeUser, on?: any) {
   await show(d, u.user_id, on, text, ui.walletButtons(all.length, u.n, MAX_WALLETS));
 }
 
+async function refer(d: Deps, u: TradeUser, on?: any) {
+  const v = await referView(d, u.user_id);
+  await show(d, u.user_id, on, v.text, v.markup);
+}
+
 async function positions(d: Deps, u: TradeUser, on?: any) {
   const tokens = await tradedTokens(d.db, u.user_id, u.n);
   const [bal, usd, held] = await Promise.all([
@@ -117,7 +124,9 @@ async function finish(d: Deps, t: Trade, waitMs: number): Promise<boolean> {
     const e = t.message_id ? await edit(d, t.user_id, t.message_id, text, markup) : {ok: false};
     if (!e.ok) await d.tg.send(t.user_id, text, {reply_markup: markup});
   }
-  if (r.state === "done") await payFee(d, r.trade).catch((e) => console.log("trade fee", t.id, String((e as Error)?.message ?? e).slice(0, 200)));
+  const fee = r.state === "done" && (await payFee(d, r.trade).catch((e) => (console.log("trade fee", t.id, String((e as Error)?.message ?? e).slice(0, 200)), false)));
+  // Only after the fee is on the chain, so the two can't get in each other's way. Otherwise the every-minute job does it.
+  if (fee) await payRef(d, r.trade.id).catch((e) => console.log("referral", t.id, String((e as Error)?.message ?? e).slice(0, 200)));
   return true;
 }
 
@@ -227,6 +236,7 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     try {
       await ensureTradeTables(d.db);
       const u = await userWallet(d.db, d.env, id, d.now);
+      if (r.ref && (await join(d, me, r.ref))) await d.tg.send(me, "🎉 You joined with a friend's link. Welcome to Roadster Trade!");
       // Takes away the "Select a group" keys left from group setup, so the menu stands alone.
       const k = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: me, text: "🏎️", disable_notification: true, reply_markup: {remove_keyboard: true}});
       if (k.result?.message_id) await d.tg.call("deleteMessage", {chat_id: me, message_id: k.result.message_id});
@@ -250,6 +260,7 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     if (r.cmd === "positions") return positions(d, u);
     if (r.cmd === "wallet") return wallet(d, u);
     if (r.cmd === "withdraw") return askWithdraw(d, u);
+    if (r.cmd === "referral") return refer(d, u);
     return menu(d, u);
   });
 }
@@ -431,6 +442,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       await setPending(d.db, id, {t: "ca"}, d.now);
       return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>."));
     }
+    if (data === "t:ref") return refer(d, u, on);
     if (data === "t:pos") return positions(d, u, on);
     if (data === "t:wal") return wallet(d, u, on);
     const add = /^t:wn:([1-9])$/.exec(data);
@@ -482,4 +494,5 @@ export async function tradeCron(d: Deps): Promise<void> {
   for (const t of open) {
     await withLock(d.db, t.user_id, async () => void (await finish(d, t, 0)), () => undefined).catch((e) => console.log("trade cron", t.id, String((e as Error)?.message ?? e).slice(0, 200)));
   }
+  await referCron(d, (user, run) => withLock(d.db, user, run, () => undefined));
 }

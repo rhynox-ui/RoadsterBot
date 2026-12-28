@@ -9,14 +9,15 @@ import {SHADOW_WCORE} from "./engine";
 import type {Pending} from "./store";
 
 export type Route =
-  | {to: "home" | "help" | "answer" | "group" | "grouponly" | "unknown"}
+  | {to: "home"; ref?: string}
+  | {to: "help" | "answer" | "group" | "grouponly" | "unknown"}
   | {to: "screen"; cmd: string}
   | {to: "token"; ref: Ref};
 /** What a message points at. A pool link needs one more look to find its token. */
 export type Ref = {address: string; pool?: boolean} | {ticker: string};
 
 /** Trading's own commands. */
-export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw"]);
+export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw", "referral"]);
 /** Commands that open the group side, or belong to nobody in particular, also in private. */
 const SHARED = new Set(["add", "settings", "leaderboard"]);
 
@@ -44,6 +45,8 @@ export function privateRoute(i: {cmd: string | null; args: string[]; text: strin
     if (i.cmd === "start") {
       if (!i.args.length) return {to: "home"};
       const b = /^b_(0x[0-9a-fA-F]{40})$/.exec(i.args[0])?.[1];
+      const r = /^r_([0-9a-f]{10})$/.exec(i.args[0])?.[1];
+      if (r) return {to: "home", ref: r};
       return b ? {to: "token", ref: {address: b.toLowerCase()}} : {to: "group"};
     }
     if (i.cmd === "help") return {to: "help"};

@@ -60,14 +60,37 @@ CREATE TABLE IF NOT EXISTS trade_active (
 `;
 export const MAX_WALLETS = 5;
 
+/** Kept equal to migrations/0008 by a test. */
+export const REFER_TABLES = `
+CREATE TABLE IF NOT EXISTS trade_refs (
+  user_id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  ref_by TEXT NOT NULL DEFAULT '',
+  joined_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS trade_refs_by ON trade_refs(ref_by);
+`;
+
+/** Columns added to `trades` later. The defaults are right for every older trade: wallet 1, nobody referred them. */
+const MORE_COLUMNS: Record<string, string> = {
+  w: "INTEGER NOT NULL DEFAULT 1",
+  ref_by: "TEXT NOT NULL DEFAULT ''",
+  ref_fee: "TEXT NOT NULL DEFAULT '0'",
+  ref_state: "TEXT NOT NULL DEFAULT ''",
+  ref_hash: "TEXT",
+  ref_nonce: "INTEGER",
+  ref_at: "INTEGER",
+};
+
 const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch((TRADE_TABLES + WALLET_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
-  // Which wallet made a trade. Trades from before there were more wallets are all from wallet 1.
-  if (!(await db.prepare("SELECT 1 AS n FROM pragma_table_info('trades') WHERE name = 'w'").first())) {
-    await db.prepare("ALTER TABLE trades ADD COLUMN w INTEGER NOT NULL DEFAULT 1").run().catch((e) => {
+  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  const have = new Set(((await db.prepare("SELECT name FROM pragma_table_info('trades')").all<{name: string}>()).results ?? []).map((c) => c.name));
+  for (const [name, type] of Object.entries(MORE_COLUMNS)) {
+    if (have.has(name)) continue;
+    await db.prepare(`ALTER TABLE trades ADD COLUMN ${name} ${type}`).run().catch((e) => {
       if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e; // another run was first
     });
   }
@@ -88,6 +111,14 @@ export interface Trade {
   user_id: string;
   /** The wallet that made it. */
   w: number;
+  /** Who brought this trader ("" = nobody), and their part of the fee in wei. */
+  ref_by: string;
+  ref_fee: string;
+  /** due → sent → paid → told (they were told about it). */
+  ref_state: "" | "due" | "sent" | "paid" | "told";
+  ref_hash: `0x${string}` | null;
+  ref_nonce: number | null;
+  ref_at: number | null;
   side: "buy" | "sell" | "withdraw";
   token: string;
   symbol: string;

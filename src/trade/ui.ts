@@ -158,6 +158,7 @@ export const MENU: Markup = {
     [{text: "💰 Buy", callback_data: "t:buy"}, {text: "📊 Positions", callback_data: "t:pos"}],
     [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "⚙️ Settings", callback_data: "t:set"}],
     [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
+    [{text: "🎁 Refer & earn", callback_data: "t:ref"}],
     [{text: "🔔 Group bot: buy alerts & raids", callback_data: "t:alerts"}],
     [{text: "🌐 Roadster", url: "https://roadsterx.site/"}, {text: "❓ Help", callback_data: "t:help"}],
   ],
@@ -181,6 +182,7 @@ export const HELP = [
   "",
   "📤 Withdraw sends your CORE to any wallet.",
   "👛 Wallet → ➕ New wallet: have up to 5 wallets, and tap one to trade with it.",
+  "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
@@ -220,6 +222,30 @@ export const walletButtons = (count: number, on: number, max: number): Markup =>
     ],
   };
 };
+
+export const referText = (r: {link: string; joined: number; active: number; earned: number; address: string}) =>
+  [
+    "🎁 <b>Refer &amp; earn</b>",
+    "Bring people here and get <b>20% of the trading fee</b> from every trade they make.",
+    "",
+    "Your link (tap to copy):",
+    `<code>${r.link}</code>`,
+    "",
+    `👥 Joined: <b>${r.joined}</b> • Trading: <b>${r.active}</b>`,
+    `💰 Earned: <b>${amount(r.earned)} CORE</b>`,
+    "",
+    "Your part comes in CORE right after each trade. Nothing to claim. It goes to your Wallet 1:",
+    `<code>${r.address}</code>`,
+    "",
+    "It counts for people who haven't traded here before.",
+  ].join("\n");
+export const referButtons = (link: string): Markup => ({
+  inline_keyboard: [
+    [{text: "📤 Share my link", url: `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Trade any Core token in Telegram with Roadster Trade 🏎️")}`}],
+    [{text: "🔄 Refresh", callback_data: "t:ref"}, MENU_BTN],
+  ],
+});
+export const earnedText = (sum: number, n: number) => `🎁 <b>You earned ${amount(sum)} CORE</b> from ${n === 1 ? "a trade" : `${n} trades`} by people you brought. It's in your Wallet 1.`;
 
 const link = (hash: string | null) => (hash ? `\n<a href="${txUrl(hash)}">🔎 View transaction</a>` : "");
 export const sentText = (t: Trade) => `⏳ <b>Confirming</b>${t.side === "withdraw" ? "" : ` on ${esc(t.route)}`}…${link(t.hash)}`;
