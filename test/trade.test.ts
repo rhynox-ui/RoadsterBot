@@ -9,7 +9,7 @@ import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
-import {ensureTradeTables, position, setPending, TRADE_TABLES, tradeOn, type Trade} from "../src/trade/store";
+import {ensureTradeTables, position, setPending, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, pack, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
@@ -119,11 +119,12 @@ function setup(o: Parameters<typeof fakeCore>[0] & {off?: boolean; fail?: (m: st
   };
   return {d, db, calls, s: core.s, say, tap, wallet, texts, fund, web, trades: async () => (await db.prepare("SELECT * FROM trades ORDER BY id").all<Trade>()).results};
 }
-const st = (side: "b" | "s", amt: string, slip = 500) => ({token: TOKEN, side, amt, slip});
+const st = (side: "b" | "s", amt: string, slip = 500, w = 1) => ({token: TOKEN, side, amt, slip, w});
 
 test("trading tables = migration 0006", () => {
   const strip = (x: string) => x.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
   assert.equal(strip(TRADE_TABLES), strip(readFileSync(new URL("../migrations/0006_trade.sql", import.meta.url), "utf8")));
+  assert.equal(strip(WALLET_TABLES), strip(readFileSync(new URL("../migrations/0007_wallets.sql", import.meta.url), "utf8")));
 });
 
 test("wallet keys: encrypted, tied to their wallet and secret, never saved in plain", async () => {
@@ -137,9 +138,9 @@ test("wallet keys: encrypted, tied to their wallet and secret, never saved in pl
 });
 
 test("buttons carry the whole trade, fit Telegram's limit, and refuse odd values", () => {
-  const b = pack("g", {token: TOKEN, side: "b", amt: "123456.78", slip: 1500});
+  const b = pack("g", {token: TOKEN, side: "b", amt: "123456.78", slip: 1500, w: 5});
   assert.ok(b.length <= 64);
-  assert.deepEqual(unpack(b), {op: "g", s: {token: TOKEN, side: "b", amt: "123456.78", slip: 1500}});
+  assert.deepEqual(unpack(b), {op: "g", s: {token: TOKEN, side: "b", amt: "123456.78", slip: 1500, w: 5}});
   for (const x of [`t:g:${TOKEN.slice(2)}:s:101:500`, `t:g:${TOKEN.slice(2)}:s:1.5:500`, `t:g:${TOKEN.slice(2)}:b:-5:500`, `t:g:${TOKEN.slice(2)}:b:5:9000`, "t:g:zz:b:5:500"]) assert.equal(unpack(x), null, x);
   assert.deepEqual(["1,500.5 CORE", "0", "abc", "1e9", "12345678", "0.000001"].map(cleanAmount), ["1500.5", null, null, null, null, "0.000001"]);
 });
@@ -594,6 +595,179 @@ test("a pool link opens the token in it", async () => {
   try {
     await x.say(`https://www.geckoterminal.com/core/pools/${pool}`);
     assert.match(String(x.calls.at(-1)!.body.caption), new RegExp(TOKEN));
+  } finally {
+    x.web.restore();
+  }
+});
+
+/* ---------- more than one wallet ---------- */
+
+const listed = async (x: ReturnType<typeof setup>) => (await x.db.prepare("SELECT n, address FROM trade_wallets ORDER BY n").all<{n: number; address: string}>()).results.map((r) => r.address.toLowerCase());
+const keyIn = (x: ReturnType<typeof setup>) => /<code>(0x[0-9a-f]{64})/.exec(x.texts().filter((t) => /Your private key/.test(t)).at(-1)!)![1] as `0x${string}`;
+
+test("people from before keep their wallet, trades and old buttons: all of it is wallet 1", async () => {
+  const x = setup();
+  try {
+    // The tables as they are live today, with a wallet and a finished trade in them.
+    await x.db.exec(TRADE_TABLES.replace(/\s*\n\s*/g, " "));
+    const key = `0x${"cd".repeat(32)}` as const;
+    const old = privateKeyToAccount(key).address;
+    await x.db.prepare("INSERT INTO trade_users (user_id, address, enc, slippage, created_at) VALUES (?, ?, ?, 1000, 1)").bind(String(USER), old, encryptKey(SECRET, key, old)).run();
+    await x.db.prepare("INSERT INTO trades (req, user_id, side, token, symbol, status, core, tokens, created_at) VALUES ('old', ?, 'buy', ?, 'ROADSTER', 'done', ?, ?, 1)").bind(String(USER), TOKEN, String(100n * E18), String(98010n * E18)).run();
+    const row = JSON.stringify(await x.db.prepare("SELECT * FROM trade_users").first());
+    x.s.core.set(old.toLowerCase(), 500n * E18);
+    x.s.tokens.set(old.toLowerCase(), 98010n * E18);
+    await x.say("/positions");
+    assert.match(x.texts().at(-1)!, /ROADSTER<\/b>: 98,010/);
+    await x.tap("t:wn:2");
+    await x.tap("t:wu:2");
+    assert.equal((await x.trades())[0].w, 1);
+    // A buy button from before the update has no wallet number.
+    await x.tap(`t:g:${TOKEN.slice(2)}:b:100:500`);
+    assert.equal(x.s.sent[0].from, old.toLowerCase());
+    assert.equal(JSON.stringify(await x.db.prepare("SELECT * FROM trade_users").first()), row, "the old row is untouched");
+    await x.tap("t:key2:1");
+    assert.equal(keyIn(x), key);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("new wallets: up to 5, a tap that comes twice makes one, each with its own encrypted key", async () => {
+  const x = setup();
+  try {
+    await x.say("/wallet");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body.reply_markup), /New wallet.*t:wn:2/);
+    await Promise.all([x.tap("t:wn:2"), x.tap("t:wn:2")]);
+    await x.tap("t:wn:2");
+    assert.equal((await listed(x)).length, 1);
+    await x.tap("t:wn:4");
+    assert.equal((await listed(x)).length, 1, "no gaps");
+    for (const n of [3, 4, 5, 6]) await x.tap(`t:wn:${n}`);
+    const ws = await listed(x);
+    assert.equal(ws.length, 4);
+    const all = [(await x.wallet())!, ...ws];
+    assert.equal(new Set(all).size, 5);
+    const last = x.calls.filter((c) => c.body.text && /trading wallets/.test(c.body.text)).at(-1)!;
+    assert.ok(!/New wallet/.test(JSON.stringify(last.body.reply_markup)), "no button at the limit");
+    assert.match(last.body.text, /You trade with <b>Wallet 1/, "a new wallet is not picked by itself");
+    const saved = JSON.stringify((await x.db.prepare("SELECT * FROM trade_wallets").all()).results);
+    for (let n = 1; n <= 5; n++) {
+      await x.tap(`t:key2:${n}`);
+      assert.equal(privateKeyToAccount(keyIn(x)).address.toLowerCase(), all[n - 1]);
+      assert.ok(!saved.includes(keyIn(x).slice(2)));
+    }
+    // Another person sees only their own.
+    await x.say("/wallet", 43);
+    assert.equal((await x.db.prepare("SELECT COUNT(*) AS n FROM trade_wallets WHERE user_id = '43'").first<{n: number}>())!.n, 0);
+    // A changed secret makes no new wallets.
+    await x.say("/trade", 44);
+    x.d.env = {...x.d.env, WALLET_SECRET: "some other long secret text 1234567890 abc"};
+    await handleUpdate(x.d, {callback_query: {id: "z", from: {id: 44}, data: "t:wn:2", message: {message_id: 9, chat: {id: 44, type: "private"}}}});
+    assert.equal((await x.db.prepare("SELECT COUNT(*) AS n FROM trade_wallets WHERE user_id = '44'").first<{n: number}>())!.n, 0);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a card trades with its own wallet, also after switching; fee, profit and positions stay with that wallet", async () => {
+  const x = setup();
+  try {
+    await x.fund("1000");
+    await x.tap("t:wn:2");
+    const one = (await x.wallet())!;
+    const [two] = await listed(x);
+    x.s.core.set(two, 300n * E18);
+    await x.tap("t:wu:2");
+    // An open card of wallet 1.
+    await x.tap(pack("g", st("b", "100")));
+    assert.deepEqual(x.s.sent.map((t) => t.from), [one, one], "trade and fee from wallet 1");
+    assert.equal(x.s.core.get(two), 300n * E18);
+    // A card opened now is wallet 2's.
+    await x.say(TOKEN);
+    const card = x.calls.filter((c) => c.method === "sendPhoto").at(-1)!;
+    assert.match(card.body.caption, /👛 Wallet 2: 300 CORE/);
+    assert.ok(!/PnL/.test(card.body.caption), "wallet 1's profit isn't shown here");
+    assert.match(card.body.reply_markup, /✓ 👛 2/);
+    for (const row of JSON.parse(card.body.reply_markup).inline_keyboard) for (const b of row) if (b.callback_data) assert.ok(b.callback_data.length <= 64 && (!/^t:[a-z]:/.test(b.callback_data) || b.text === "👛 1" || b.callback_data.endsWith(":2")), b.text);
+    await x.tap(pack("g", st("b", "50", 500, 2)));
+    assert.deepEqual(x.s.sent.slice(2).map((t) => t.from), [two, two]);
+    assert.equal(x.s.core.get(two), 250n * E18);
+    assert.deepEqual((await x.trades()).map((t) => [t.w, t.status, t.fee_state]), [[1, "done", "sent"], [2, "done", "sent"]]);
+    await x.tap("t:pos");
+    assert.match(x.texts().at(-1)!, /positions<\/b> · Wallet 2[\s\S]*49,005/);
+    // The wallet buttons on the card switch it.
+    await x.tap(pack("w", st("b", "", 500, 1)));
+    assert.match(x.calls.filter((c) => c.method === "editMessageCaption").at(-1)!.body.caption, /👛 Wallet 1: 900 CORE/);
+    await x.tap("t:pos");
+    assert.match(x.texts().at(-1)!, /Wallet 1[\s\S]*98,010/);
+    // A wallet that isn't there: nothing is sent.
+    const n = x.s.sent.length;
+    await x.tap(pack("g", st("b", "10", 500, 4)));
+    await x.tap("t:wu:4");
+    assert.equal(x.s.sent.length, n);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a trade cut off in wallet 2 is finished with wallet 2's numbers and fee, also after switching", async () => {
+  const x = setup({hold: true});
+  const real = Date.now;
+  try {
+    await x.fund("1000");
+    await x.tap("t:wn:2");
+    const [two] = await listed(x);
+    x.s.core.set(two, 200n * E18);
+    let skew = 0;
+    Date.now = () => real() + skew;
+    const run = x.tap(pack("g", st("b", "100", 500, 2)));
+    await new Promise((r) => setTimeout(r, 50));
+    skew = 25_000;
+    await run;
+    Date.now = real;
+    assert.equal((await x.trades())[0].status, "sent");
+    x.s.hold = false;
+    await tradeCron(x.d);
+    await tradeCron(x.d);
+    const [t] = await x.trades();
+    assert.deepEqual([t.status, t.w, t.tokens], ["done", 2, String(98010n * E18)]);
+    assert.deepEqual(x.s.sent.map((s) => s.from), [two, two]);
+    assert.equal(x.s.core.get((await x.wallet())!), 1000n * E18);
+  } finally {
+    Date.now = real;
+    x.web.restore();
+  }
+});
+
+test("withdraw leaves the wallet it was asked for, also when another is picked meanwhile; own wallets in one tap", async () => {
+  const x = setup();
+  const to = "0x1234567890123456789012345678901234567890";
+  try {
+    await x.fund("100");
+    await x.tap("t:wn:2");
+    const one = (await x.wallet())!;
+    const [two] = await listed(x);
+    await x.tap("t:wd");
+    assert.match(x.texts().at(-1)!, /from Wallet 1/);
+    await x.tap("t:to:2");
+    await x.say("40");
+    assert.match(x.texts().at(-1)!, /From: <b>Wallet 1/);
+    await x.tap("t:wok");
+    assert.equal(x.s.core.get(two), 40n * E18);
+    await x.tap("t:wu:2");
+    await x.tap("t:wd");
+    await x.say(to);
+    await x.db.prepare("INSERT OR REPLACE INTO trade_active (user_id, n) VALUES (?, 1)").bind(String(USER)).run();
+    await x.say("10");
+    await x.tap("t:wok");
+    assert.equal(x.s.sent.at(-1).from, two);
+    assert.equal(x.s.core.get(to), 10n * E18);
+    assert.equal(x.s.core.get(one), 60n * E18);
+    // To itself: refused.
+    await x.tap("t:wd");
+    await x.tap("t:to:1");
+    assert.match(x.texts().at(-1)!, /can't be sent to that address/);
   } finally {
     x.web.restore();
   }

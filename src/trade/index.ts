@@ -8,7 +8,7 @@ import {coreUsd, ensureToken, searchMemeko} from "../market";
 import type {Telegram} from "../telegram";
 import {balances, claimTap, feeBps, maxSend, openTrade, payFee, plainError, quote, settle, trade, tokenAbi, withdraw, withLock, type TradeDeps} from "./engine";
 import {sendCard, tokenInfo} from "./info";
-import {clearPending, ensureTradeTables, getPending, positionOf, setPending, tradedTokens, tradeOn, userWallet, walletKey, type Trade, type TradeUser} from "./store";
+import {addWallet, clearPending, ensureTradeTables, getPending, getUser, MAX_WALLETS, positionOf, setPending, tradedTokens, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, type Ref} from "./route";
 import * as ui from "./ui";
 
@@ -42,12 +42,15 @@ async function show(d: Deps, chat: string, on: any, text: string, markup: ui.Mar
   await d.tg.send(chat, text, {reply_markup: markup});
 }
 
+/** "Wallet 2" for people with more than one wallet, else nothing. */
+const nameOf = async (d: Deps, u: TradeUser) => (u.n > 1 || (await walletsOf(d.db, u.user_id)).length > 1 ? ui.walletName(u.n) : "");
+
 const usdNow = (d: Deps) => coreUsd(d.db, d.client).catch(() => null);
 
 async function card(d: Deps, u: TradeUser, s: ui.State, fresh = false) {
   const info = await tokenInfo(d, s.token, fresh);
   if (!info) return null;
-  const [bal, usd, pos] = await Promise.all([balances(d.client, u.address, s.token), usdNow(d), positionOf(d.db, u.user_id, s.token)]);
+  const [bal, usd, pos, all] = await Promise.all([balances(d.client, u.address, s.token), usdNow(d), positionOf(d.db, u.user_id, u.n, s.token), walletsOf(d.db, u.user_id)]);
   const bps = Number(feeBps(d.env));
   const net = (v: bigint) => (v * BigInt(10_000 - bps)) / 10_000n;
   const size = s.side === "b" ? net(s.amt ? parseEther(s.amt) : 10n ** 18n) : (bal.tokens * BigInt(s.amt || "0")) / 100n;
@@ -56,10 +59,10 @@ async function card(d: Deps, u: TradeUser, s: ui.State, fresh = false) {
     bal.tokens > 0n ? quote(d, "sell", s.token, bal.tokens).catch(() => null) : null,
   ]);
   const data: ui.CardData = {
-    info, s, held: bal.tokens, core: bal.core, coreUsd: usd, feeBps: bps, pos, worth: w?.out ?? null,
+    info, s, held: bal.tokens, core: bal.core, coreUsd: usd, feeBps: bps, pos, worth: w?.out ?? null, wallets: all.length,
     est: q ? {out: s.side === "b" ? q.out : net(q.out), name: q.name, impact: q.impact, over: !!q.max && q.out > q.max, tax: q.tax} : w ? {out: 0n, name: w.name, impact: 0, over: false, tax: w.tax} : null,
   };
-  return {info, text: ui.cardText(data), markup: ui.cardButtons(info, s, d.env.MEMEKO_SITE, bal.tokens > 0n)};
+  return {info, text: ui.cardText(data), markup: ui.cardButtons(info, s, d.env.MEMEKO_SITE, bal.tokens > 0n, all.length)};
 }
 
 async function openCard(d: Deps, u: TradeUser, s: ui.State) {
@@ -76,16 +79,18 @@ async function redraw(d: Deps, u: TradeUser, on: any, s: ui.State, fresh = false
 }
 
 async function menu(d: Deps, u: TradeUser, on?: any) {
-  const [bal, usd] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d)]);
-  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd), ui.MENU);
+  const [bal, usd, name] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), nameOf(d, u)]);
+  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name), ui.MENU);
 }
 async function wallet(d: Deps, u: TradeUser, on?: any) {
-  const [bal, usd] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d)]);
-  await show(d, u.user_id, on, ui.walletText(u.address, bal, usd), ui.WALLET);
+  const all = await walletsOf(d.db, u.user_id);
+  const [usd, ...bals] = await Promise.all([usdNow(d), ...all.map((w) => d.client.getBalance({address: w.address}))]);
+  const text = all.length > 1 ? ui.walletsText(all.map((w, i) => ({...w, bal: bals[i]})), u.n, usd) : ui.walletText(u.address, bals[0], usd);
+  await show(d, u.user_id, on, text, ui.walletButtons(all.length, u.n, MAX_WALLETS));
 }
 
 async function positions(d: Deps, u: TradeUser, on?: any) {
-  const tokens = await tradedTokens(d.db, u.user_id);
+  const tokens = await tradedTokens(d.db, u.user_id, u.n);
   const [bal, usd, held] = await Promise.all([
     d.client.getBalance({address: u.address}),
     usdNow(d),
@@ -94,12 +99,12 @@ async function positions(d: Deps, u: TradeUser, on?: any) {
   const have = tokens.map((t, i) => ({t, n: held[i]?.status === "success" ? (held[i].result as bigint) : 0n})).filter((x) => x.n > 0n).slice(0, 10);
   const hs = await Promise.all(
     have.map(async ({t, n}): Promise<ui.Holding | null> => {
-      const [info, q, pos] = await Promise.all([ensureToken(d.db, d.client, t), quote(d, "sell", t, n).catch(() => null), positionOf(d.db, u.user_id, t)]);
+      const [info, q, pos] = await Promise.all([ensureToken(d.db, d.client, t), quote(d, "sell", t, n).catch(() => null), positionOf(d.db, u.user_id, u.n, t)]);
       return info ? {info, held: n, worth: q?.out ?? null, pos} : null;
     }),
   );
   const list = hs.filter((h): h is ui.Holding => h !== null);
-  await show(d, u.user_id, on, ui.positionsText(list, bal, usd), ui.positionsButtons(list, u.slippage));
+  await show(d, u.user_id, on, ui.positionsText(list, bal, usd, await nameOf(d, u)), ui.positionsButtons(list, u.slippage, u.n));
 }
 
 /** Waits for the chain, then tells the person and takes the fee. Safe to run twice for one trade. */
@@ -108,7 +113,7 @@ async function finish(d: Deps, t: Trade, waitMs: number): Promise<boolean> {
   if (r.state === "waiting") return false;
   if (r.mine) {
     const text = ui.resultText(r.trade);
-    const markup = {inline_keyboard: [[...(t.token ? [{text: "↩️ Token", callback_data: ui.pack("o", {token: t.token, side: t.side === "buy" ? "s" : "b", amt: "", slip: 500})}] : []), {text: "📊 Positions", callback_data: "t:pos"}, ui.MENU_BTN]]};
+    const markup = {inline_keyboard: [[...(t.token ? [{text: "↩️ Token", callback_data: ui.pack("o", {token: t.token, side: t.side === "buy" ? "s" : "b", amt: "", slip: 500, w: t.w})}] : []), {text: "📊 Positions", callback_data: "t:pos"}, ui.MENU_BTN]]};
     const e = t.message_id ? await edit(d, t.user_id, t.message_id, text, markup) : {ok: false};
     if (!e.ok) await d.tg.send(t.user_id, text, {reply_markup: markup});
   }
@@ -126,7 +131,7 @@ async function run(d: Deps, u: TradeUser, req: string, side: Trade["side"], star
         await d.tg.send(u.user_id, "⏳ Your last trade is still confirming. Give it a moment.");
         return false;
       }
-      if (!(await claimTap(d, req, u.user_id, side))) return false;
+      if (!(await claimTap(d, req, u.user_id, u.n, side))) return false;
       const m = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: u.user_id, text: start, parse_mode: "HTML"});
       const id = m.result?.message_id ?? null;
       if (id) await d.db.prepare("UPDATE trades SET message_id = ? WHERE req = ?").bind(id, req).run();
@@ -171,14 +176,15 @@ async function closeQuestions(d: Deps, id: number) {
 }
 
 /** The token address behind a link or $TICKER. Null when the person was already told what to do. */
-async function findToken(d: Deps, me: string, ref: Ref): Promise<string | null> {
+async function findToken(d: Deps, u: TradeUser, ref: Ref): Promise<string | null> {
   if ("ticker" in ref) {
+    const me = u.user_id;
     const hits = await searchMemeko(d.db, ref.ticker);
     if (hits.length === 1) return hits[0].address;
     if (!hits.length) await d.tg.send(me, `No memeko token is called $${esc(ref.ticker)}. Paste its address instead.`, {reply_markup: {inline_keyboard: [[ui.MENU_BTN]]}});
     else
       await d.tg.send(me, `More than one token is called $${esc(ref.ticker)}. Which one?`, {
-        reply_markup: {inline_keyboard: [...hits.slice(0, 8).map((h) => [{text: `${h.name.slice(0, 24)} · ${h.address.slice(0, 6)}…${h.address.slice(-4)}`, callback_data: ui.pack("o", {token: h.address, side: "b", amt: "", slip: 500})}]), [ui.MENU_BTN]]},
+        reply_markup: {inline_keyboard: [...hits.slice(0, 8).map((h) => [{text: `${h.name.slice(0, 24)} · ${h.address.slice(0, 6)}…${h.address.slice(-4)}`, callback_data: ui.pack("o", {token: h.address, side: "b", amt: "", slip: 500, w: u.n})}]), [ui.MENU_BTN]]},
       });
     return null;
   }
@@ -237,8 +243,8 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     const u = await userWallet(d.db, d.env, id, d.now);
     if (r.to === "answer") return onTyped(d, u, text, pending!);
     if (r.to === "token") {
-      const token = await findToken(d, me, r.ref);
-      return token ? openCard(d, u, {token, side: "b", amt: "", slip: u.slippage}) : undefined;
+      const token = await findToken(d, u, r.ref);
+      return token ? openCard(d, u, {token, side: "b", amt: "", slip: u.slippage, w: u.n}) : undefined;
     }
     if (r.to !== "screen") return;
     if (r.cmd === "positions") return positions(d, u);
@@ -248,28 +254,39 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
   });
 }
 
+async function walletN(d: Deps, u: TradeUser, n: number): Promise<TradeUser> {
+  const w = n === u.n ? u : await getUser(d.db, u.user_id, n);
+  if (!w) throw new TradeError("I can't find that wallet. Open 👛 Wallet and try again.");
+  return w;
+}
+
 async function askWithdraw(d: Deps, u: TradeUser) {
-  await setPending(d.db, Number(u.user_id), {t: "to"}, d.now);
-  await d.tg.send(u.user_id, "📤 <b>Withdraw CORE</b>\nSend me the address it should go to (Core network).", {reply_markup: {inline_keyboard: [[{text: "Cancel", callback_data: "t:menu"}]]}});
+  await setPending(d.db, Number(u.user_id), {t: "to", w: u.n}, d.now);
+  const all = await walletsOf(d.db, u.user_id);
+  const mine = all.filter((w) => w.n !== u.n).map((w) => ({text: `➡️ My ${ui.walletName(w.n)}`, callback_data: `t:to:${w.n}`}));
+  await d.tg.send(u.user_id, `📤 <b>Withdraw CORE</b>${mine.length ? ` from ${ui.walletName(u.n)}` : ""}\nSend me the address it should go to (Core network)${mine.length ? ", or pick one of your wallets" : ""}.`, {reply_markup: {inline_keyboard: [...[mine.slice(0, 2), mine.slice(2)].filter((r) => r.length), [{text: "Cancel", callback_data: "t:menu"}]]}});
 }
 
 async function askConfirm(d: Deps, u: TradeUser, to: string, a: bigint) {
   const max = await maxSend(d, u);
   if (a <= 0n || a > max) return void (await d.tg.send(u.user_id, `You can send up to ${ui.core(max)}. Send a smaller number.`));
-  await setPending(d.db, Number(u.user_id), {t: "wok", to, amount: String(a)}, d.now);
-  await d.tg.send(u.user_id, ui.confirmText(a, to), {reply_markup: {inline_keyboard: [[{text: "✅ Yes, send it", callback_data: "t:wok"}, {text: "Cancel", callback_data: "t:menu"}]]}});
+  await setPending(d.db, Number(u.user_id), {t: "wok", to, amount: String(a), w: u.n}, d.now);
+  await d.tg.send(u.user_id, ui.confirmText(a, to, await nameOf(d, u)), {reply_markup: {inline_keyboard: [[{text: "✅ Yes, send it", callback_data: "t:wok"}, {text: "Cancel", callback_data: "t:menu"}]]}});
 }
 
-async function onTyped(d: Deps, u: TradeUser, text: string, p: NonNullable<Awaited<ReturnType<typeof getPending>>>) {
+async function onTyped(d: Deps, active: TradeUser, text: string, p: NonNullable<Awaited<ReturnType<typeof getPending>>>) {
+  // The answer belongs to the wallet the question was asked for, also when another one was picked since.
+  const n = p.t === "ca" ? active.n : "state" in p ? (ui.unpack(p.state)?.s.w ?? 1) : (p.w ?? 1);
+  const u = await walletN(d, active, n);
   const id = Number(u.user_id);
   const say = (t: string) => d.tg.send(u.user_id, t);
   if (p.t === "to") {
     if (!isAddress(text) || !isRealAddress(text)) return void (await say("That isn't a valid address. Copy it again from your wallet and send it here."));
     if (/^0x0{40}$/.test(text) || text.toLowerCase() === u.address.toLowerCase()) return void (await say("CORE can't be sent to that address. Send another one."));
     // CORE sent to a token contract is lost. Other contracts (a Safe wallet) are fine.
-    if (await d.client.readContract({address: text as Hex, abi: erc20Abi, functionName: "totalSupply"}).then(() => true, () => false)) return void (await d.tg.send(u.user_id, "That is a token's address, not a wallet, so I won't send CORE there. Send a wallet address, or trade the token.", {reply_markup: {inline_keyboard: [[{text: "💰 Trade it", callback_data: ui.pack("o", {token: text.toLowerCase(), side: "b", amt: "", slip: 500})}, {text: "Cancel", callback_data: "t:menu"}]]}}));
-    await setPending(d.db, id, {t: "wamount", to: text}, d.now);
-    return void (await d.tg.send(u.user_id, ui.withdrawText(await maxSend(d, u), text), {reply_markup: ui.WITHDRAW}));
+    if (await d.client.readContract({address: text as Hex, abi: erc20Abi, functionName: "totalSupply"}).then(() => true, () => false)) return void (await d.tg.send(u.user_id, "That is a token's address, not a wallet, so I won't send CORE there. Send a wallet address, or trade the token.", {reply_markup: {inline_keyboard: [[{text: "💰 Trade it", callback_data: ui.pack("o", {token: text.toLowerCase(), side: "b", amt: "", slip: 500, w: u.n})}, {text: "Cancel", callback_data: "t:menu"}]]}}));
+    await setPending(d.db, id, {t: "wamount", to: text, w: u.n}, d.now);
+    return void (await d.tg.send(u.user_id, ui.withdrawText(await maxSend(d, u), text, await nameOf(d, u)), {reply_markup: ui.WITHDRAW}));
   }
   if (p.t === "wamount") {
     const v = ui.cleanAmount(text);
@@ -298,13 +315,13 @@ async function onTyped(d: Deps, u: TradeUser, text: string, p: NonNullable<Await
   if (p.t === "ca") {
     // Addresses and links never get here (see route.ts). A name works with or without the $.
     if (!/^\$?[A-Za-z0-9_.-]{1,24}$/.test(text)) return void (await say("Send the token's address, its memeko link, or its $TICKER."));
-    const token = await findToken(d, u.user_id, {ticker: text.replace(/^\$/, "")});
+    const token = await findToken(d, u, {ticker: text.replace(/^\$/, "")});
     if (!token) return;
     await clearPending(d.db, id);
-    return openCard(d, u, {token, side: "b", amt: "", slip: u.slippage});
+    return openCard(d, u, {token, side: "b", amt: "", slip: u.slippage, w: u.n});
   }
   await clearPending(d.db, id);
-  return menu(d, u);
+  return menu(d, active);
 }
 
 /** A trading button ("t:…"). Always handled here, on or off. */
@@ -323,13 +340,16 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
   }
   await guarded(d, me, async () => {
     await ensureTradeTables(d.db);
-    const u = await userWallet(d.db, d.env, id, d.now);
+    const active = await userWallet(d.db, d.env, id, d.now);
     const on = q.message;
     // Using trading ends a question group setup still had open, so the next message can't land there.
     await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`sess:${id}`).run();
     const p = ui.unpack(data);
     if (p) {
       const {op, s} = p;
+      // The card's own wallet, whatever is picked now: a trade does exactly what its card says.
+      const u = s.w === active.n ? active : await getUser(d.db, id, s.w);
+      if (!u) return void (await answer("I can't find that wallet. Open 👛 Wallet."));
       if (op === "g") {
         if (!s.amt) return void (await answer("Pick an amount first."));
         await answer();
@@ -343,13 +363,17 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
         if (s.slip !== u.slippage && ui.SLIPS.includes(s.slip)) await d.db.prepare("UPDATE trade_users SET slippage = ? WHERE user_id = ?").bind(s.slip, me).run();
         return redraw(d, u, on, s);
       }
+      if (op === "w") {
+        await useWallet(d.db, id, u.n);
+        return redraw(d, u, on, s, true);
+      }
       if (op === "r") return redraw(d, u, on, s, true);
       if (op === "x" || op === "y") {
         await setPending(d.db, id, {t: op === "x" ? "amount" : "slippage", state: ui.pack("c", s)}, d.now);
         return void (await d.tg.send(me, op === "y" ? "Send your slippage in %, like <b>3</b>." : s.side === "b" ? "Send how much <b>CORE</b> to spend, like <b>250</b>." : "Send how much of it to sell in %, like <b>30</b>."));
       }
       if (op === "p") {
-        const [t, pos, bal, usd] = await Promise.all([ensureToken(d.db, d.client, s.token), positionOf(d.db, me, s.token), balances(d.client, u.address, s.token), usdNow(d)]);
+        const [t, pos, bal, usd] = await Promise.all([ensureToken(d.db, d.client, s.token), positionOf(d.db, me, u.n, s.token), balances(d.client, u.address, s.token), usdNow(d)]);
         if (!t) return;
         const w = bal.tokens > 0n ? await quote(d, "sell", s.token, bal.tokens).catch(() => null) : null;
         const text = ui.pnlText(t, pos, w?.out ?? null, bal.tokens, usd);
@@ -360,27 +384,40 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       }
       return;
     }
+    const u = active;
     const wa = /^t:wa:(25|50|100)$/.exec(data);
-    if (data === "t:key2") {
+    // The wallet is on the button, so the key shown is the one that was asked for.
+    const k2 = /^t:key2(?::([1-9]))?$/.exec(data);
+    if (k2) {
       await answer();
-      const key = walletKey(d.env, u);
-      const r = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: me, text: `🔑 <b>Your private key</b>\n<tg-spoiler><code>${key}</code></tg-spoiler>\n\nTap to show, then save it somewhere safe. Anyone with this key can take your coins. Never share it, also not with us.\n\nThis message deletes itself in 1 minute.`, parse_mode: "HTML"});
+      const w = await walletN(d, u, Number(k2[1] ?? 1));
+      const name = await nameOf(d, w);
+      const key = walletKey(d.env, w);
+      const r = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: me, text: `🔑 <b>Your private key</b>${name ? ` · ${name}` : ""}\n<tg-spoiler><code>${key}</code></tg-spoiler>\nWallet: ${w.address}\n\nTap to show, then save it somewhere safe. Anyone with this key can take your coins. Never share it, also not with us.\n\nThis message deletes itself in 1 minute.`, parse_mode: "HTML"});
       if (r.result?.message_id) await d.db.prepare("INSERT OR REPLACE INTO cleanup (chat_id, message_id, at) VALUES (?, ?, ?)").bind(me, r.result.message_id, (d.now ?? Date.now()) + 60_000).run();
       return;
     }
     await answer();
-    if (data === "t:key") return show(d, me, on, "🔑 <b>Show your private key?</b>\nAnyone who sees it can take your coins. Make sure nobody is looking at your screen.", {inline_keyboard: [[{text: "Yes, show it", callback_data: "t:key2"}, {text: "Cancel", callback_data: "t:wal"}]]});
+    if (data === "t:key") return show(d, me, on, `🔑 <b>Show your private key?</b>${(await nameOf(d, u)) && ` · ${ui.walletName(u.n)}`}\nAnyone who sees it can take your coins. Make sure nobody is looking at your screen.`, {inline_keyboard: [[{text: "Yes, show it", callback_data: `t:key2:${u.n}`}, {text: "Cancel", callback_data: "t:wal"}]]});
     if (data === "t:wok") {
       const w = await getPending(d.db, id, d.now);
       if (w?.t !== "wok") return void (await d.tg.send(me, "That withdrawal is too old. Start again from 📤 Withdraw."));
       await clearPending(d.db, id);
-      await run(d, u, `q:${q.id}`, "withdraw", "⏳ Sending…", (messageId) => withdraw(d, u, {req: `q:${q.id}`, to: w.to, amount: BigInt(w.amount), messageId}));
+      const from = await walletN(d, u, w.w ?? 1);
+      await run(d, from, `q:${q.id}`, "withdraw", "⏳ Sending…", (messageId) => withdraw(d, from, {req: `q:${q.id}`, to: w.to, amount: BigInt(w.amount), messageId}));
       return;
     }
     if (wa) {
       const w = await getPending(d.db, id, d.now);
       if (w?.t !== "wamount") return void (await d.tg.send(me, "That withdrawal is too old. Start again from 📤 Withdraw."));
-      return askConfirm(d, u, w.to, ((await maxSend(d, u)) * BigInt(wa[1])) / 100n);
+      const from = await walletN(d, u, w.w ?? 1);
+      return askConfirm(d, from, w.to, ((await maxSend(d, from)) * BigInt(wa[1])) / 100n);
+    }
+    const to = /^t:to:([1-9])$/.exec(data);
+    if (to) {
+      const w = await getPending(d.db, id, d.now);
+      if (w?.t !== "to") return void (await d.tg.send(me, "That withdrawal is too old. Start again from 📤 Withdraw."));
+      return onTyped(d, u, (await walletN(d, u, Number(to[1]))).address, w);
     }
     await clearPending(d.db, id);
     const sl = /^t:sl:(\d+)$/.exec(data);
@@ -396,6 +433,17 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
     }
     if (data === "t:pos") return positions(d, u, on);
     if (data === "t:wal") return wallet(d, u, on);
+    const add = /^t:wn:([1-9])$/.exec(data);
+    if (add) {
+      await addWallet(d.db, d.env, id, Number(add[1]), d.now);
+      return wallet(d, u, on);
+    }
+    const use = /^t:wu:([1-9])$/.exec(data);
+    if (use) {
+      const w = await walletN(d, u, Number(use[1]));
+      await useWallet(d.db, id, w.n);
+      return wallet(d, w, on);
+    }
     if (data === "t:wd") return askWithdraw(d, u);
     if (data === "t:menu") return menu(d, u, on);
   });

@@ -6,7 +6,7 @@ import {CHAIN_ID, TOPIC, USDC, USDT, WCORE} from "../chain";
 import {releaseLock, takeLock} from "../db";
 import type {Env} from "../env";
 import {coreUsd, memekoCurve} from "../market";
-import {TradeError, walletKey, type Trade, type TradeUser} from "./store";
+import {getUser, TradeError, walletKey, type Trade, type TradeUser} from "./store";
 
 type Hex = `0x${string}`;
 export const BPS = 10_000n;
@@ -216,8 +216,8 @@ async function record(d: TradeDeps, req: string, u: TradeUser, t: Pick<Trade, "s
 }
 
 /** Marks a tap as taken. Telegram can deliver the same tap twice; only the first one counts. */
-export async function claimTap(d: TradeDeps, req: string, user: string, side: Trade["side"]): Promise<boolean> {
-  const r = await d.db.prepare("INSERT OR IGNORE INTO trades (req, user_id, side, created_at) VALUES (?, ?, ?, ?)").bind(req, user, side, d.now ?? Date.now()).run();
+export async function claimTap(d: TradeDeps, req: string, user: string, w: number, side: Trade["side"]): Promise<boolean> {
+  const r = await d.db.prepare("INSERT OR IGNORE INTO trades (req, user_id, w, side, created_at) VALUES (?, ?, ?, ?, ?)").bind(req, user, w, side, d.now ?? Date.now()).run();
   return (r.meta?.changes ?? 0) > 0;
 }
 
@@ -360,7 +360,7 @@ export async function settle(d: TradeDeps, t: Trade, waitMs: number): Promise<{s
     const u = await d.db.prepare("UPDATE trades SET status = 'done' WHERE id = ? AND status = 'sent'").bind(t.id).run();
     return again("done", (u.meta?.changes ?? 0) > 0);
   }
-  const user = (await d.db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(t.user_id).first<TradeUser>())!;
+  const user = (await getUser(d.db, t.user_id, t.w))!;
   const got = readResult(t, user.address, d.env.CURVE, r.logs as unknown as Log[]);
   let fee: bigint;
   let core: bigint;
@@ -386,7 +386,7 @@ export async function payFee(d: TradeDeps, t: Trade): Promise<void> {
   if (t.status !== "done" || t.fee_state !== "due" || fee <= 0n) return;
   const c = await d.db.prepare("UPDATE trades SET fee_state = 'sent' WHERE id = ? AND fee_state = 'due'").bind(t.id).run();
   if (!(c.meta?.changes ?? 0)) return;
-  const user = (await d.db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(t.user_id).first<TradeUser>())!;
+  const user = (await getUser(d.db, t.user_id, t.w))!;
   const s = await sign(d, user, {to: FEE_WALLET, value: fee}, (t.nonce ?? -1) + 1, 3);
   await broadcast(d.client, s.raw);
   await receipt(d.client, s.hash, 8_000);

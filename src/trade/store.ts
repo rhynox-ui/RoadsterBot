@@ -1,4 +1,4 @@
-// Trading data: one wallet per person, and every trade. Balances always come from the chain; cost and profit are
+// Trading data: up to five wallets per person, and every trade. Balances always come from the chain; cost and profit are
 // worked out from the trades, so a trade can never be counted twice.
 import {generatePrivateKey, privateKeyToAccount} from "viem/accounts";
 import {getMeta, setMeta} from "../db";
@@ -43,11 +43,34 @@ CREATE TABLE IF NOT EXISTS trade_logos (
 );
 `;
 
+/** Kept equal to migrations/0007 by a test. Wallet 1 stays in trade_users; 2 to 5 are here. */
+export const WALLET_TABLES = `
+CREATE TABLE IF NOT EXISTS trade_wallets (
+  user_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  address TEXT NOT NULL,
+  enc TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, n)
+);
+CREATE TABLE IF NOT EXISTS trade_active (
+  user_id TEXT PRIMARY KEY,
+  n INTEGER NOT NULL
+);
+`;
+export const MAX_WALLETS = 5;
+
 const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch(TRADE_TABLES.split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch((TRADE_TABLES + WALLET_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  // Which wallet made a trade. Trades from before there were more wallets are all from wallet 1.
+  if (!(await db.prepare("SELECT 1 AS n FROM pragma_table_info('trades') WHERE name = 'w'").first())) {
+    await db.prepare("ALTER TABLE trades ADD COLUMN w INTEGER NOT NULL DEFAULT 1").run().catch((e) => {
+      if (!/duplicate column/i.test(String((e as Error)?.message ?? e))) throw e; // another run was first
+    });
+  }
   ready.add(db);
 }
 
@@ -56,11 +79,15 @@ export interface TradeUser {
   address: `0x${string}`;
   enc: string;
   slippage: number;
+  /** Which of the person's wallets this is, from 1. */
+  n: number;
 }
 
 export interface Trade {
   id: number;
   user_id: string;
+  /** The wallet that made it. */
+  w: number;
   side: "buy" | "sell" | "withdraw";
   token: string;
   symbol: string;
@@ -101,17 +128,45 @@ async function checkSecret(db: D1Database, env: Env): Promise<void> {
   }
 }
 
-export const getUser = async (db: D1Database, id: number | string) => (await db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(String(id)).first<TradeUser>()) ?? null;
+/** One wallet of a person: number `n`, or the one they trade with now. Null when it doesn't exist. */
+export async function getUser(db: D1Database, id: number | string, n?: number): Promise<TradeUser | null> {
+  const me = String(id);
+  const first = await db.prepare("SELECT * FROM trade_users WHERE user_id = ?").bind(me).first<TradeUser>();
+  if (!first) return null;
+  const want = n ?? (await db.prepare("SELECT n FROM trade_active WHERE user_id = ?").bind(me).first<{n: number}>())?.n ?? 1;
+  if (want === 1) return {...first, n: 1};
+  const more = await db.prepare("SELECT address, enc FROM trade_wallets WHERE user_id = ? AND n = ?").bind(me, want).first<Pick<TradeUser, "address" | "enc">>();
+  return more ? {...first, ...more, n: want} : null;
+}
 
-/** The person's wallet, made on first use. Two taps at once still give one wallet. */
+/** All wallets of a person, in order. */
+export async function walletsOf(db: D1Database, id: number | string): Promise<{n: number; address: `0x${string}`}[]> {
+  return (await db.prepare("SELECT 1 AS n, address FROM trade_users WHERE user_id = ?1 UNION ALL SELECT n, address FROM trade_wallets WHERE user_id = ?1 ORDER BY n").bind(String(id)).all<{n: number; address: `0x${string}`}>()).results ?? [];
+}
+
+/** Makes wallet number `n`, only when it is the next one. The number is on the button, so a tap that comes twice makes one wallet. */
+export async function addWallet(db: D1Database, env: Env, id: number, n: number, now = Date.now()): Promise<boolean> {
+  if (n > MAX_WALLETS || n !== (await walletsOf(db, id)).length + 1) return false;
+  await checkSecret(db, env);
+  const key = generatePrivateKey();
+  const address = privateKeyToAccount(key).address;
+  const r = await db.prepare("INSERT OR IGNORE INTO trade_wallets (user_id, n, address, enc, created_at) VALUES (?, ?, ?, ?, ?)").bind(String(id), n, address, encryptKey(secretOf(env), key, address), now).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+/** Trades with this wallet from now on. */
+export const useWallet = (db: D1Database, id: number, n: number) => db.prepare("INSERT OR REPLACE INTO trade_active (user_id, n) VALUES (?, ?)").bind(String(id), n).run();
+
+/** The wallet the person trades with, made on first use. Two taps at once still give one wallet. */
 export async function userWallet(db: D1Database, env: Env, id: number, now = Date.now()): Promise<TradeUser> {
-  const have = await getUser(db, id);
+  // A choice that points nowhere can't lock anybody out: wallet 1 is always there.
+  const have = (await getUser(db, id)) ?? (await getUser(db, id, 1));
   if (have) return have;
   await checkSecret(db, env);
   const key = generatePrivateKey();
   const address = privateKeyToAccount(key).address;
   await db.prepare("INSERT OR IGNORE INTO trade_users (user_id, address, enc, created_at) VALUES (?, ?, ?, ?)").bind(String(id), address, encryptKey(secretOf(env), key, address), now).run();
-  return (await getUser(db, id))!;
+  return (await getUser(db, id, 1))!;
 }
 
 export function walletKey(env: Env, u: TradeUser): `0x${string}` {
@@ -127,9 +182,10 @@ export function walletKey(env: Env, u: TradeUser): `0x${string}` {
 export type Pending =
   | {t: "ca"}
   | {t: "amount" | "slippage"; state: string}
-  | {t: "to"}
-  | {t: "wamount"; to: string}
-  | {t: "wok"; to: string; amount: string};
+  // w: the wallet the CORE leaves from. Missing = wallet 1 (asked before there were more).
+  | {t: "to"; w?: number}
+  | {t: "wamount"; to: string; w?: number}
+  | {t: "wok"; to: string; amount: string; w?: number};
 
 const PENDING_MS = 10 * 60_000;
 export const setPending = (db: D1Database, id: number, p: Pending, now = Date.now()) => setMeta(db, `tp:${id}`, JSON.stringify(p), now);
@@ -180,11 +236,11 @@ export function position(trades: Pick<Trade, "side" | "token" | "symbol" | "deci
   return p;
 }
 
-export async function positionOf(db: D1Database, user: string, token: string): Promise<Position | null> {
-  return position((await db.prepare("SELECT * FROM trades WHERE user_id = ? AND token = ? AND status = 'done' ORDER BY id").bind(user, token.toLowerCase()).all<Trade>()).results ?? []);
+export async function positionOf(db: D1Database, user: string, w: number, token: string): Promise<Position | null> {
+  return position((await db.prepare("SELECT * FROM trades WHERE user_id = ? AND w = ? AND token = ? AND status = 'done' ORDER BY id").bind(user, w, token.toLowerCase()).all<Trade>()).results ?? []);
 }
 
-/** Tokens the person traded here, newest first. */
-export async function tradedTokens(db: D1Database, user: string): Promise<string[]> {
-  return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user).all<{token: string}>()).results ?? []).map((r) => r.token);
+/** Tokens traded here with this wallet, newest first. */
+export async function tradedTokens(db: D1Database, user: string, w: number): Promise<string[]> {
+  return ((await db.prepare("SELECT token, MAX(id) AS n FROM trades WHERE user_id = ? AND w = ? AND status = 'done' AND token <> '' GROUP BY token ORDER BY n DESC LIMIT 40").bind(user, w).all<{token: string}>()).results ?? []).map((r) => r.token);
 }

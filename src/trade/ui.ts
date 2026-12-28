@@ -13,6 +13,8 @@ export interface State {
   amt: string;
   /** Hundredths of a percent: 500 = 5%. */
   slip: number;
+  /** The wallet this card trades with, from 1. */
+  w: number;
 }
 
 export const BUY_AMOUNTS = ["100", "500"];
@@ -20,13 +22,13 @@ export const SELL_PARTS = ["25", "50", "75", "100"];
 export const SLIPS = [100, 500, 1000, 1500];
 export const MAX_SLIP = 5000;
 
-/** Telegram allows 64 characters. */
-export const pack = (op: string, s: State) => `t:${op}:${s.token.slice(2)}:${s.side}:${s.amt}:${s.slip}`;
+/** Telegram allows 64 characters. No wallet number at the end = wallet 1, so cards from before stay right. */
+export const pack = (op: string, s: State) => `t:${op}:${s.token.slice(2)}:${s.side}:${s.amt}:${s.slip}${s.w > 1 ? `:${s.w}` : ""}`;
 export function unpack(data: string): {op: string; s: State} | null {
-  const m = /^t:([a-z]):([0-9a-f]{40}):([bs]):(\d{0,7}(?:\.\d{1,6})?):(\d{1,4})$/.exec(data);
+  const m = /^t:([a-z]):([0-9a-f]{40}):([bs]):(\d{0,7}(?:\.\d{1,6})?):(\d{1,4})(?::([2-9]))?$/.exec(data);
   if (!m || m[4].length > 9 || Number(m[5]) > MAX_SLIP) return null;
   if (m[3] === "s" && m[4] && !(Number.isInteger(Number(m[4])) && Number(m[4]) >= 1 && Number(m[4]) <= 100)) return null;
-  return {op: m[1], s: {token: `0x${m[2]}`, side: m[3] as "b" | "s", amt: m[4], slip: Number(m[5])}};
+  return {op: m[1], s: {token: `0x${m[2]}`, side: m[3] as "b" | "s", amt: m[4], slip: Number(m[5]), w: Number(m[6] ?? 1)}};
 }
 
 /** "1,500.5" → "1500.5". Null when it isn't an amount the buttons can carry. */
@@ -62,7 +64,11 @@ export interface CardData {
   pos: Position | null;
   /** What the held tokens would sell for now. */
   worth: bigint | null;
+  /** How many wallets the person has. */
+  wallets: number;
 }
+
+export const walletName = (n: number) => `Wallet ${n}`;
 
 export function profit(p: Position | null, worth: bigint | null, held: bigint): {pct: number; core: number} | null {
   if (!p || p.tokens <= 0n || p.cost <= 0n || worth === null || held <= 0n) return null;
@@ -106,11 +112,11 @@ export function cardText(c: CardData): string {
   if (c.est && s.amt && c.est.impact >= 0.05) lines.push(`⚠️ This size moves the price by ${(c.est.impact * 100).toFixed(0)}%`);
   lines.push(`⚙️ Slippage: ${pct(s.slip)}${c.feeBps ? ` • Fee: ${pct(c.feeBps)}` : ""}`, heldLine);
   if (g) lines.push(profitLine(g, c.coreUsd));
-  lines.push(`👛 Wallet: ${core(c.core)}${usdOf(c.coreUsd ? n18(c.core) * c.coreUsd : null)}`);
+  lines.push(`👛 ${c.wallets > 1 ? walletName(s.w) : "Wallet"}: ${core(c.core)}${usdOf(c.coreUsd ? n18(c.core) * c.coreUsd : null)}`);
   return lines.join("\n");
 }
 
-export function cardButtons(i: Info, s: State, site: string, has: boolean): Markup {
+export function cardButtons(i: Info, s: State, site: string, has: boolean, wallets = 1): Markup {
   const buy = s.side === "b";
   const to = (text: string, on: boolean, next: Partial<State>): Btn => ({text: `${on ? "✓ " : ""}${text}`, callback_data: pack("c", {...s, ...next})});
   const opts = buy ? BUY_AMOUNTS.map((v) => to(`${v} CORE`, s.amt === v, {amt: v})) : SELL_PARTS.map((v) => to(`${v}%`, s.amt === v, {amt: v}));
@@ -122,6 +128,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean): Mark
         {text: buy ? "🟢 BUY ✓" : "🟢 BUY", callback_data: pack("c", {...s, side: "b", amt: buy ? s.amt : ""})},
         {text: buy ? `🔴 SELL${has ? "" : " 🔒"}` : "🔴 SELL ✓", callback_data: pack("c", {...s, side: "s", amt: buy ? "" : s.amt})},
       ],
+      ...(wallets > 1 ? [Array.from({length: wallets}, (_, k): Btn => ({text: `${s.w === k + 1 ? "✓ " : ""}👛 ${k + 1}`, callback_data: pack("w", {...s, amt: "", w: k + 1})}))] : []),
       opts,
       [{text: own ? `✓ ${s.amt}${buy ? " CORE" : "%"} ✏️` : "✏️ Custom", callback_data: pack("x", s)}],
       [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
@@ -132,7 +139,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean): Mark
   };
 }
 
-export const menuText = (address: string, bal: bigint, usd: number | null) =>
+export const menuText = (address: string, bal: bigint, usd: number | null, name = "") =>
   [
     "🏎️ <b>Roadster Trade</b>",
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
@@ -140,7 +147,7 @@ export const menuText = (address: string, bal: bigint, usd: number | null) =>
     "• Send a <b>token address</b>, memeko link or $TICKER to pull up a buy card",
     `• You trade with <b>CORE</b>.${bal > 0n ? "" : " Fund your wallet to start"}`,
     "",
-    `👛 Balance: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
+    `👛 ${name || "Balance"}: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     `<code>${address}</code>`,
     "",
     "Tap a button below. 👇",
@@ -173,6 +180,7 @@ export const HELP = [
   "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
   "",
   "📤 Withdraw sends your CORE to any wallet.",
+  "👛 Wallet → ➕ New wallet: have up to 5 wallets, and tap one to trade with it.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
@@ -190,7 +198,28 @@ export const walletText = (address: string, bal: bigint, usd: number | null) =>
     "",
     `<a href="${addressUrl(address)}">View on CoreScan</a>`,
   ].join("\n");
-export const WALLET: Markup = {inline_keyboard: [[{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}], [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN]]};
+/** More than one wallet: all of them, and which one is in use. */
+export const walletsText = (ws: {n: number; address: string; bal: bigint}[], on: number, usd: number | null) =>
+  [
+    "👛 <b>Your trading wallets</b>",
+    `You trade with <b>${walletName(on)}</b>. Tap another one to switch.`,
+    "",
+    ...ws.flatMap((w) => [`${w.n === on ? "✅" : "▫️"} <b>${walletName(w.n)}</b>: ${core(w.bal)}${usdOf(usd ? n18(w.bal) * usd : null)}`, `<code>${w.address}</code>`]),
+    "",
+    "Send only coins on the <b>Core</b> network. Every wallet has its own key: save each one with <b>Export key</b>.",
+    "📤 Withdraw, 🔑 Export key and 📊 Positions are for the wallet you trade with.",
+  ].join("\n");
+export const walletButtons = (count: number, on: number, max: number): Markup => {
+  const pick = count > 1 ? Array.from({length: count}, (_, k): Btn => ({text: `${on === k + 1 ? "✓ " : ""}${walletName(k + 1)}`, callback_data: `t:wu:${k + 1}`})) : [];
+  return {
+    inline_keyboard: [
+      ...[pick.slice(0, 3), pick.slice(3)].filter((r) => r.length),
+      ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}]] : []),
+      [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
+      [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN],
+    ],
+  };
+};
 
 const link = (hash: string | null) => (hash ? `\n<a href="${txUrl(hash)}">🔎 View transaction</a>` : "");
 export const sentText = (t: Trade) => `⏳ <b>Confirming</b>${t.side === "withdraw" ? "" : ` on ${esc(t.route)}`}…${link(t.hash)}`;
@@ -230,9 +259,9 @@ export interface Holding {
   worth: bigint | null;
   pos: Position | null;
 }
-export function positionsText(hs: Holding[], bal: bigint, usd: number | null): string {
+export function positionsText(hs: Holding[], bal: bigint, usd: number | null, name = ""): string {
   const total = hs.reduce((a, h) => a + (h.worth ?? 0n), bal);
-  const lines = ["📊 <b>Your positions</b>", `Total: <b>${core(total)}</b>${usdOf(usd ? n18(total) * usd : null)}`, `💵 Free: ${core(bal)}`, ""];
+  const lines = [`📊 <b>Your positions</b>${name ? ` · ${name}` : ""}`, `Total: <b>${core(total)}</b>${usdOf(usd ? n18(total) * usd : null)}`, `💵 Free: ${core(bal)}`, ""];
   if (!hs.length) lines.push("No tokens yet. Paste a token address to buy one.");
   for (const h of hs) {
     const g = profit(h.pos, h.worth, h.held);
@@ -241,17 +270,17 @@ export function positionsText(hs: Holding[], bal: bigint, usd: number | null): s
   }
   return lines.join("\n");
 }
-export const positionsButtons = (hs: Holding[], slip: number): Markup => ({
+export const positionsButtons = (hs: Holding[], slip: number, w: number): Markup => ({
   inline_keyboard: [
     ...hs.map((h) => {
-      const s: State = {token: h.info.address, side: "b", amt: "", slip};
+      const s: State = {token: h.info.address, side: "b", amt: "", slip, w};
       return [{text: `🟢 Buy ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", s)}, {text: `🔴 Sell ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", {...s, side: "s"})}];
     }),
     [{text: "🔄 Refresh", callback_data: "t:pos"}, MENU_BTN],
   ],
 });
 
-export const withdrawText = (max: bigint, to: string) => `📤 <b>Withdraw CORE</b>\nTo: <code>${to}</code>\nYou can send up to <b>${core(max)}</b>.\n\nPick how much, or send me a number:`;
+export const withdrawText = (max: bigint, to: string, from = "") => `📤 <b>Withdraw CORE</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${core(max)}</b>.\n\nPick how much, or send me a number:`;
 export const WITHDRAW: Markup = {inline_keyboard: [[25, 50, 100].map((v) => ({text: v === 100 ? "All" : `${v}%`, callback_data: `t:wa:${v}`})), [{text: "Cancel", callback_data: "t:menu"}]]};
-export const confirmText = (a: bigint, to: string) => `📤 <b>Send ${n18(a)} CORE?</b>\nTo: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
+export const confirmText = (a: bigint, to: string, from = "") => `📤 <b>Send ${n18(a)} CORE?</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
 export {short};
