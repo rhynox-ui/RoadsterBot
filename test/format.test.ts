@@ -62,12 +62,13 @@ test("caption with a huge buy stays under the caption limit", () => {
   assert.ok(caption(a({usd: 5e6}), w({step_usd: 1})).length < 1024);
 });
 
-test("buttons: Buy, Chart, Copy CA", () => {
-  const b = buttons(a());
-  assert.equal((b.inline_keyboard[0][0] as {url: string}).url, "https://www.memeko.fun/token/0x9bef3427e345dede701f75d3255e8e329df7e7fe/");
-  assert.deepEqual(b.inline_keyboard[1][0], {text: "Copy CA", copy_text: {text: "0x9bef3427e345dede701f75d3255e8e329df7e7fe"}});
-  const dex = buttons(a({memeko: false, source: "dex", pool: "0xpool"}));
-  assert.match((dex.inline_keyboard[0][0] as {url: string}).url, /geckoterminal\.com\/core\/pools\/0xpool/);
+test("the buy link is under the CA; buttons: Copy CA, then the group's own, three in a row", () => {
+  assert.match(caption(a(), w()), /CA: <code>0x9bef3427e345dede701f75d3255e8e329df7e7fe<\/code>\n🛒 <a href="https:\/\/www\.memeko\.fun\/token\/0x9bef3427e345dede701f75d3255e8e329df7e7fe\/">Buy \$ROADSTER<\/a>$/);
+  const links = ["Website", "Play", "X", "Core Trending"].map((text) => ({text, url: "https://t.me/a"}));
+  const b = buttons(a(), {links: JSON.stringify(links)});
+  assert.deepEqual(b.inline_keyboard.map((r) => r.map((x) => x.text)), [["Copy CA"], ["Website", "Play", "X"], ["Core Trending"]]);
+  assert.deepEqual(b.inline_keyboard[0][0], {text: "Copy CA", copy_text: {text: "0x9bef3427e345dede701f75d3255e8e329df7e7fe"}});
+  assert.match(caption(a({memeko: false, source: "dex", pool: "0xpool"}), w()), /geckoterminal\.com\/core\/pools\/0xpool/);
 });
 
 test("money", () => {

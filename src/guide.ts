@@ -76,7 +76,7 @@ export const GUIDE: GuidePage[] = [
       "/media: reply to a GIF, video or photo with /media to show it on every alert (<code>/media off</code> to remove)",
       "<code>/price on</code>, <code>/mcap on</code>, <code>/holders on</code>: show or hide these lines",
       "",
-      "<b>Your own buttons</b> (up to 3, one per line):",
+      "<b>Your own buttons</b> (up to 6, one per line):",
       "<code>/buttons Website - https://roadsterx.site",
       "Telegram - https://t.me/yourgroup</code>",
       "<code>/buttons off</code> removes them.",

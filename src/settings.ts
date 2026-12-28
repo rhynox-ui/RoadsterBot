@@ -1,5 +1,5 @@
 // Every per-token setting in one place: used by the buttons (private chat) and the group commands.
-import {esc, money, readLinks, type Link, type Watch} from "./format";
+import {esc, MAX_LINKS, money, readLinks, type Link, type Watch} from "./format";
 
 export {readLinks};
 
@@ -30,7 +30,7 @@ export const FIELDS = {
     col: "links",
     kind: "links",
     label: "Custom buttons",
-    prompt: "Send up to 3 buttons, one per line, like:\n<code>Website - https://roadsterx.site</code>\n<code>Telegram - https://t.me/yourgroup</code>\nSend <code>off</code> to remove them.",
+    prompt: "Send up to 6 buttons, one per line, like:\n<code>Website - https://roadsterx.site</code>\n<code>Telegram - https://t.me/yourgroup</code>\nSend <code>off</code> to remove them.",
   },
 } satisfies Record<string, Field>;
 
@@ -38,7 +38,7 @@ export type FieldKey = keyof typeof FIELDS;
 export const isField = (k: string): k is FieldKey => Object.prototype.hasOwnProperty.call(FIELDS, k);
 
 
-export function parseLinks(text: string): Link[] | null {
+export function parseLinks(text: string, max = 3): Link[] | null {
   const out: Link[] = [];
   for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
     const m = /^(.{1,30}?)\s*[-|:]\s*(https:\/\/\S{3,200})$/.exec(line);
@@ -50,7 +50,7 @@ export function parseLinks(text: string): Link[] | null {
     }
     out.push({text: m[1].trim(), url: m[2]});
   }
-  return out.length >= 1 && out.length <= 3 ? out : null;
+  return out.length >= 1 && out.length <= max ? out : null;
 }
 
 const ON = /^(on|yes|true|1|enable|enabled)$/i;
@@ -88,7 +88,7 @@ export function parseValue(key: FieldKey, raw: string): {value: string | number;
     }
     case "links": {
       if (OFF.test(text)) return {value: "[]", shown: "removed"};
-      const l = parseLinks(text);
+      const l = parseLinks(text, MAX_LINKS);
       return l ? {value: JSON.stringify(l), shown: l.map((x) => esc(x.text)).join(", ")} : null;
     }
   }

@@ -164,7 +164,7 @@ test("alert: custom buttons, hidden mcap/holders, whale header off", () => {
   const a = sampleAlert(w, "https://roadsterx.site");
   const c = caption(a, w);
   assert.doesNotMatch(c, /WHALE|MCap|Holders/);
-  assert.deepEqual(buttons(a, w).inline_keyboard[2], [{text: "Site", url: "https://roadsterx.site"}]);
+  assert.deepEqual(buttons(a, w).inline_keyboard[1], [{text: "Site", url: "https://roadsterx.site"}]);
 });
 
 test("MEV: a wallet that buys and sells in the same block is skipped; others still post", async () => {

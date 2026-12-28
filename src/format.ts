@@ -21,7 +21,7 @@ export interface Watch {
   ignore_mev: number;
   min_mcap: number;
   max_mcap: number;
-  /** JSON list of up to 3 custom buttons [{text, url}]. */
+  /** JSON list of up to 6 custom buttons [{text, url}]. */
   links: string;
 }
 
@@ -56,11 +56,14 @@ export interface Link {
   url: string;
 }
 
-/** The chat's custom buttons (only https links, at most 3). */
+/** Custom buttons a chat can have under its alerts, shown three in a row. */
+export const MAX_LINKS = 6;
+
+/** The chat's custom buttons (only https links). */
 export function readLinks(w: Pick<Watch, "links">): Link[] {
   try {
     const v = JSON.parse(w.links || "[]");
-    return Array.isArray(v) ? v.filter((l) => typeof l?.text === "string" && typeof l?.url === "string" && l.url.startsWith("https://")).slice(0, 3) : [];
+    return Array.isArray(v) ? v.filter((l) => typeof l?.text === "string" && typeof l?.url === "string" && l.url.startsWith("https://")).slice(0, MAX_LINKS) : [];
   } catch {
     return [];
   }
@@ -129,11 +132,6 @@ export function buyUrl(a: Pick<Alert, "memeko" | "token" | "pool" | "site">): st
   return a.memeko ? `${a.site}/token/${a.token}/` : `https://www.geckoterminal.com/core/pools/${a.pool}`;
 }
 
-export function chartUrl(a: Pick<Alert, "memeko" | "token" | "pool" | "site" | "source">): string {
-  if (a.memeko && a.source === "curve") return `${a.site}/token/${a.token}/`;
-  return `https://www.geckoterminal.com/core/pools/${a.pool}`;
-}
-
 export function caption(a: Alert, w: Watch): string {
   const whale = a.isBuy && a.usd !== null && w.whale_usd > 0 && a.usd >= w.whale_usd;
   const emoji = a.isBuy ? w.emoji || "🟢" : "🔴";
@@ -158,21 +156,15 @@ export function caption(a: Alert, w: Watch): string {
   }
   lines.push("");
   lines.push(`CA: <code>${a.token}</code>`);
+  lines.push(`🛒 <a href="${esc(buyUrl(a))}">Buy $${sym}</a>`);
   return lines.join("\n");
 }
 
 export type Button = {text: string; url: string} | {text: string; copy_text: {text: string}};
 
 export function buttons(a: Alert, w?: Pick<Watch, "links">): {inline_keyboard: Button[][]} {
-  const sym = a.symbol || "TOKEN";
-  const rows: Button[][] = [
-    [
-      {text: `Buy $${sym}`, url: buyUrl(a)},
-      {text: "Chart", url: chartUrl(a)},
-    ],
-    [{text: "Copy CA", copy_text: {text: a.token}}],
-  ];
+  const rows: Button[][] = [[{text: "Copy CA", copy_text: {text: a.token}}]];
   const custom = w ? readLinks(w) : [];
-  if (custom.length) rows.push(custom.map((l) => ({text: l.text, url: l.url})));
+  for (let i = 0; i < custom.length; i += 3) rows.push(custom.slice(i, i + 3).map((l) => ({text: l.text, url: l.url})));
   return {inline_keyboard: rows};
 }

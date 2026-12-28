@@ -33,7 +33,7 @@ The Telegram menu shows the everyday commands; everything below also works as a 
 | Ignore MEVs · `/mev on\|off` | Skip wallets that buy and sell in the same block (on by default) |
 | Emoji · `/emoji 🔥` and Step · `/step 20` | The bar: one emoji per *Step* dollars (max 60) |
 | Show Price / MCap / Holders · `/price`, `/mcap`, `/holders on\|off` | Lines on the alert |
-| Add Buttons · `/buttons Website - https://…` (one per line, up to 3) | Your own buttons under each alert |
+| Add Buttons · `/buttons Website - https://…` (one per line, up to 6) | Your own buttons under each alert |
 | Pause / Resume · `/pause`, `/resume` | Stop alerts for a while |
 | Test Alert · `/test` | Posts a sample alert to preview the look |
 
@@ -99,7 +99,7 @@ and last week's top three. At most 5 posts a day, one a minute, none during a ra
 - Logos: memeko or the Roadster site, else CoinGecko / GeckoTerminal, else an icon made from the address.
 
 Each alert shows: $ value (and the coin paid), tokens, buyer (CoreScan link) and size (Shrimp → Whale), price, market cap,
-holders, bonding % or the DEX, the TX link, the CA, and the buttons **Buy**, **Chart** and **Copy CA**.
+holders, bonding % or the DEX, the TX link, the CA with the **Buy** link under it, the **Copy CA** button and the group's own buttons.
 
 ## Deploy from the Cloudflare dashboard
 
