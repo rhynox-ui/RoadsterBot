@@ -17,7 +17,7 @@ export type Route =
 export type Ref = {address: string; pool?: boolean} | {ticker: string};
 
 /** Trading's own commands. */
-export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw", "referral", "fleet"]);
+export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw", "referral", "fleet", "autobuy"]);
 /** Commands that open the group side, or belong to nobody in particular, also in private. */
 const SHARED = new Set(["add", "settings", "leaderboard"]);
 
@@ -59,7 +59,7 @@ export function privateRoute(i: {cmd: string | null; args: string[]; text: strin
     return {to: i.groupCommands.has(i.cmd) ? "grouponly" : "unknown"};
   }
   // Asked for a number and got a token: they moved on to that token. Asked where to withdraw: the address is the answer.
-  if (i.pending) return ref && (i.pending.t === "amount" || i.pending.t === "slippage" || i.pending.t === "ca" || i.pending.t === "fleetamt" || i.pending.t === "fleetslip" || i.pending.t === "fleeteach" || i.pending.t === "fleetshare") ? {to: "token", ref} : {to: "answer"};
+  if (i.pending) return ref && (i.pending.t === "amount" || i.pending.t === "slippage" || i.pending.t === "ca" || i.pending.t === "fleetamt" || i.pending.t === "fleetslip" || i.pending.t === "fleeteach" || i.pending.t === "fleetshare" || i.pending.t.startsWith("auto")) ? {to: "token", ref} : {to: "answer"};
   // Group setup is waiting. It wants the token itself ("ca"), or text that can hold links ("buttons").
   if (i.step) return ref && i.step !== "ca" && i.step !== "buttons" ? {to: "token", ref} : {to: "group"};
   if (ref) return {to: "token", ref};

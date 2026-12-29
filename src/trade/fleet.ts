@@ -42,6 +42,8 @@ export interface Plan {
   from: number;
   /** One per wallet (share: the wallet that gets it). "20" = that much, "50%" = part of what the wallet has. */
   items: {n: number; amt: string}[];
+  /** Said again under the result, for orders without a summary before. */
+  note?: string;
 }
 interface Job {
   id: string;
@@ -63,7 +65,7 @@ interface Item {
 const MOTHER = 1;
 const FLEET_BTN = {text: "🚗 My fleet", callback_data: "t:f"};
 const say = (d: Deps, u: TradeUser, text: string, rows: any[][] = [[FLEET_BTN, ui.MENU_BTN]]) => d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: rows}});
-const count = (n: number) => `${n} wallet${n === 1 ? "" : "s"}`;
+export const count = (n: number) => `${n} wallet${n === 1 ? "" : "s"}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const symOf = (s: string) => esc(s.slice(0, 16));
 
@@ -161,6 +163,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
       [{text: "🟢 Buy", callback_data: "t:fb"}, {text: "🔴 Sell", callback_data: "t:fv"}],
       [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
       ...(more.length ? [more.map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))] : []),
+      [{text: "⚡ Auto buy", callback_data: "t:au"}],
       [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN],
     ],
   });
@@ -325,8 +328,15 @@ async function shareable(d: Deps, src: TradeUser, n: number): Promise<bigint> {
   return left > 0n ? left : 0n;
 }
 
-/** Leaves out wallets that can't take part and says which, then asks once. */
-async function confirm(d: Deps, u: TradeUser, p: Plan) {
+/** An auto buy that moves the price more than this asks first. */
+const AUTO_IMPACT = 0.25;
+
+/**
+ * Leaves out wallets that can't take part and says which, then asks once. With `auto` (auto.ts) it runs at once, unless
+ * something is odd: then it asks and says why.
+ */
+export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string; stop: string}) {
+  let stop = auto?.stop ?? "";
   const all = await walletsOf(d.db, u.user_id);
   const by = new Map(all.map((w) => [w.n, w]));
   const missing = p.items.filter((i) => !by.has(i.n)).map((i) => i.n);
@@ -384,10 +394,13 @@ async function confirm(d: Deps, u: TradeUser, p: Plan) {
       const q = await quote(d, p.kind, p.token, p.kind === "buy" ? (total * net) / 10_000n : total).catch(() => null);
       if (q) extra.push(p.kind === "buy" ? `🎯 You get: ≈ ${amount(Number(formatUnits(q.out, p.decimals)))} ${sym}` : `💰 You get: ≈ ${ui.core((q.out * net) / 10_000n)}`);
       if (q && q.impact >= 0.05) extra.push(impactLine(q.impact));
+      if (auto && !q) return void (await say(d, u, `I found no market for ${sym} on Core, so I didn't buy it.`));
+      if (q && q.impact > AUTO_IMPACT) stop ||= "This order moves the price a lot, so I ask this time.";
       extra.push(`⚙️ Slippage: ${ui.pct(p.slip)} • Fee: ${ui.pct(Number(feeBps(d.env)))}`);
     }
   }
 
+  if (auto && !stop) return run(d, u, auto.id, {...p, note: skipped.join("\n")});
   const same = new Set(p.items.map((i) => i.amt)).size === 1;
   const unit = p.kind === "buy" || p.kind === "share" ? " CORE" : ` ${sym}`;
   const label = (a: string) => (a.endsWith("%") ? a : `${a}${unit}`);
@@ -396,6 +409,7 @@ async function confirm(d: Deps, u: TradeUser, p: Plan) {
   const head = {buy: `🟢 <b>Buy ${sym} in ${c}?</b>`, sell: `🔴 <b>Sell ${sym} from ${c}?</b>`, send: `📤 <b>Send ${sym} from ${c}?</b>`, share: `🔀 <b>Give CORE to ${c}?</b>`}[p.kind];
   const mine = all.find((w) => w.address.toLowerCase() === p.to.toLowerCase());
   const text = [
+    ...(auto ? [`⚡ <b>Auto buy stopped.</b> ${stop}`, ""] : []),
     head,
     ...(p.token ? [`<code>${p.token}</code>`] : []),
     ...(p.kind === "share" ? [`From: <b>${ui.walletName(p.from)}</b>`] : []),
@@ -426,20 +440,30 @@ async function start(d: Deps, u: TradeUser, k: string) {
   const go = row ? (JSON.parse(row.value) as {k: string; plan: Plan}) : null;
   const now = d.now ?? Date.now();
   if (!go || go.k !== k || now - row!.ts > CONFIRM_MS) return void (await say(d, u, "That order is too old, or it was already sent. Start again from 🚗 My fleet."));
+  if (await run(d, u, k, go.plan)) await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`fleetgo:${u.user_id}`).run();
+}
+
+/** Saves the order under its name and starts it. False when nothing was started. */
+async function run(d: Deps, u: TradeUser, k: string, plan: Plan): Promise<boolean> {
+  const now = d.now ?? Date.now();
   // A tap has about 30 seconds. What is left then, the every-minute job goes on with.
   const t0 = Date.now();
   // The last order may be taking its fees: a few seconds.
   for (let i = 0; i < 6 && ((await openJob(d.db, u.user_id)) || (await openTrade(d.db, u.user_id))); i++) await sleep(1500);
-  if ((await openJob(d.db, u.user_id)) || (await openTrade(d.db, u.user_id))) return void (await say(d, u, "⏳ Your last order is still going through. Tap Yes again in a moment."));
+  if ((await openJob(d.db, u.user_id)) || (await openTrade(d.db, u.user_id))) {
+    // The same message or tap twice: the first one is on it.
+    if ((await openJob(d.db, u.user_id))?.id !== k) await say(d, u, "⏳ Your last order is still going through, so I didn't start this one. Try again in a moment.");
+    return false;
+  }
   const [made] = await d.db.batch([
-    d.db.prepare("INSERT OR IGNORE INTO fleet_jobs (id, user_id, plan, created_at) VALUES (?, ?, ?, ?)").bind(k, u.user_id, JSON.stringify(go.plan), now),
-    ...go.plan.items.map((i) => d.db.prepare("INSERT OR IGNORE INTO fleet_items (job, n, amt) SELECT id, ?, ? FROM fleet_jobs WHERE id = ?").bind(i.n, i.amt, k)),
+    d.db.prepare("INSERT OR IGNORE INTO fleet_jobs (id, user_id, plan, created_at) VALUES (?, ?, ?, ?)").bind(k, u.user_id, JSON.stringify(plan), now),
+    ...plan.items.map((i) => d.db.prepare("INSERT OR IGNORE INTO fleet_items (job, n, amt) SELECT id, ?, ? FROM fleet_jobs WHERE id = ?").bind(i.n, i.amt, k)),
   ]);
-  if (!(made.meta?.changes ?? 0)) return; // the same tap twice
-  await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`fleetgo:${u.user_id}`).run();
-  const m = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: u.user_id, text: `⏳ ${VERB[go.plan.kind]}… 0 of ${go.plan.items.length} done`});
+  if (!(made.meta?.changes ?? 0)) return false; // the same tap twice
+  const m = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: u.user_id, text: `⏳ ${VERB[plan.kind]}${plan.token ? ` ${plan.symbol.slice(0, 16)}` : ""}… 0 of ${plan.items.length} done`});
   if (m.result?.message_id) await d.db.prepare("UPDATE fleet_jobs SET message_id = ? WHERE id = ?").bind(m.result.message_id, k).run();
-  await withLock(d.db, u.user_id, () => drive(d, k, t0 + (go.plan.kind === "sell" ? 7_000 : 13_000)), () => undefined, 45_000);
+  await withLock(d.db, u.user_id, () => drive(d, k, t0 + (plan.kind === "sell" ? 7_000 : 13_000)), () => undefined, 45_000);
+  return true;
 }
 
 const setItem = (d: Deps, job: string, n: number, state: Item["state"], note = "") => d.db.prepare("UPDATE fleet_items SET state = ?, note = ? WHERE job = ? AND n = ?").bind(state, note, job, n).run();
@@ -571,9 +595,10 @@ async function result(d: Deps, j: Job, p: Plan, all: Item[]) {
     : [`❌ <b>Nothing was ${p.kind === "buy" || p.kind === "sell" ? "traded" : "sent"}</b>`];
   // The same reason once, with all its wallets.
   for (const note of new Set(bad.map((i) => i.note))) lines.push("", `❌ Wallet ${ranges(bad.filter((i) => i.note === note).map((i) => i.n))}: ${esc(note)}`);
+  if (p.note) lines.push("", p.note);
   const rows: any[][] = [];
   if (bad.length) rows.push([{text: `🔁 Try the ${bad.length === 1 ? "failed one" : `${bad.length} failed ones`} again`, callback_data: `t:fr:${j.id}`}]);
-  if (p.token) rows.push([{text: p.kind === "buy" ? "🔴 Sell" : "🟢 Buy", callback_data: ui.pack("f", {token: p.token, side: p.kind === "buy" ? "s" : "b", amt: "", slip: p.slip || 500, w: 1})}]);
+  if (p.token) rows.push([{text: p.kind === "buy" ? "🔴 Sell" : "🟢 Buy", callback_data: p.kind === "buy" && ok.length ? `t:fq:${j.id}` : ui.pack("f", {token: p.token, side: p.kind === "buy" ? "s" : "b", amt: "", slip: p.slip || 500, w: 1})}]);
   rows.push([FLEET_BTN, ui.MENU_BTN]);
   const e = j.message_id ? await edit(d, j.user_id, j.message_id, lines.join("\n"), {inline_keyboard: rows}) : {ok: false};
   if (!e.ok) await d.tg.send(j.user_id, lines.join("\n"), {reply_markup: {inline_keyboard: rows}});
@@ -652,12 +677,24 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
     if (made) await d.tg.send(u.user_id, `✅ <b>${made} new wallet${made === 1 ? "" : "s"} made.</b> You have ${(await walletsOf(d.db, id)).length} now.\n\nEach one has its own key. Save it: 👛 Wallet → tap the wallet → 🔑 Export key.`);
     return fleetHome(d, u, made ? undefined : on);
   }
+  // "Sell" under a finished buy: with the wallets that bought.
+  const sell = /^q:([0-9a-f]{8})$/.exec(f);
+  if (sell) {
+    const j = await d.db.prepare("SELECT * FROM fleet_jobs WHERE id = ? AND user_id = ?").bind(sell[1], u.user_id).first<Job>();
+    if (!j) return old();
+    const plan = JSON.parse(j.plan) as Plan;
+    await d.db.batch([
+      d.db.prepare("DELETE FROM fleet_sel WHERE user_id = ?").bind(u.user_id),
+      d.db.prepare("INSERT OR IGNORE INTO fleet_sel (user_id, n) SELECT ?, n FROM fleet_items WHERE job = ? AND state = 'ok'").bind(u.user_id, j.id),
+    ]);
+    return fleetCard(d, u, {token: plan.token, side: "s", amt: "", slip: plan.slip, w: 1});
+  }
   const again = /^r:([0-9a-f]{8})$/.exec(f);
   if (again) {
     const j = await d.db.prepare("SELECT * FROM fleet_jobs WHERE id = ? AND user_id = ?").bind(again[1], u.user_id).first<Job>();
     if (!j) return old();
     const bad = (await d.db.prepare("SELECT n, amt FROM fleet_items WHERE job = ? AND state = 'failed' ORDER BY n").bind(j.id).all<Pick<Item, "n" | "amt">>()).results ?? [];
-    return bad.length ? confirm(d, u, {...(JSON.parse(j.plan) as Plan), items: bad}) : old();
+    return bad.length ? confirm(d, u, {...(JSON.parse(j.plan) as Plan), items: bad, note: ""}) : old();
   }
   await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(backKey(u)).run();
   return fleetHome(d, u, on);

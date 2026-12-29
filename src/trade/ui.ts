@@ -149,7 +149,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
   };
 }
 
-export const menuText = (address: string, bal: bigint, usd: number | null, name = "") =>
+export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = "") =>
   [
     "🏎️ <b>Roadster Trade</b>",
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
@@ -159,6 +159,7 @@ export const menuText = (address: string, bal: bigint, usd: number | null, name 
     "",
     `👛 ${name || "Balance"}: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     `<code>${address}</code>`,
+    ...(auto ? ["", auto] : []),
     "",
     "Tap a button below. 👇",
   ].join("\n");
@@ -169,6 +170,7 @@ export const MENU: Markup = {
     [{text: "👛 Wallet", callback_data: "t:wal"}, {text: "⚙️ Settings", callback_data: "t:set"}],
     [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
     [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
+    [{text: "⚡ Auto buy", callback_data: "t:au"}],
     [{text: "🎁 Refer & earn", callback_data: "t:ref"}],
     [{text: "🔔 Group bot: buy alerts & raids", callback_data: "t:alerts"}],
     [{text: "🌐 Roadster", url: "https://roadsterx.site/"}, {text: "❓ Help", callback_data: "t:help"}],
@@ -194,6 +196,7 @@ export const HELP = [
   "📤 Withdraw sends your CORE or any token to any wallet, from one wallet or from many at once.",
   "👛 Wallet → ➕ New wallet: have up to 20 wallets, and tap one to trade with it.",
   "🚗 My fleet (/fleet): tick many wallets, then buy, sell or withdraw with all of them at once. Distribute shares CORE from one wallet to the others.",
+  "⚡ Auto buy (/autobuy): off until you turn it on. Then a pasted token address is bought at once, with the setup you prepared.",
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",

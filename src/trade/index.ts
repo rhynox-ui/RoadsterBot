@@ -12,6 +12,7 @@ import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./r
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
 import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, manyButton, onFleetTap, onFleetTyped, openJob} from "./fleet";
+import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} from "./auto";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -28,6 +29,7 @@ export const PRIVATE_COMMANDS = [
   {command: "wallet", description: "Your trading wallet"},
   {command: "withdraw", description: "Send CORE or tokens out"},
   {command: "fleet", description: "Many wallets at once"},
+  {command: "autobuy", description: "Paste an address, bought at once"},
   {command: "referral", description: "Bring friends, earn 20% of the fee"},
   {command: "add", description: "Group bot: buy alerts and raids"},
   {command: "leaderboard", description: "Top drivers in the Roadster game"},
@@ -69,8 +71,8 @@ async function redraw(d: Deps, u: TradeUser, on: any, s: ui.State, fresh = false
 }
 
 async function menu(d: Deps, u: TradeUser, on?: any) {
-  const [bal, usd, name] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), nameOf(d, u)]);
-  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name), ui.MENU);
+  const [bal, usd, name, auto] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), nameOf(d, u), autoLine(d, u)]);
+  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name, auto), ui.MENU);
 }
 async function wallet(d: Deps, u: TradeUser, on?: any) {
   const all = await walletsOf(d.db, u.user_id);
@@ -209,6 +211,10 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     if (c) await closeQuestions(d, id);
     return false;
   }
+  // Auto buy is only for a token pasted by itself. Not while something else was asked, also when that question is old by now:
+  // then the address may be meant for a withdrawal.
+  const asked = c || step || (pending && pending.t !== "ca") || (!pending && (await getMeta(d.db, `tp:${id}`)));
+  const paste = r.to === "token" && "address" in r.ref && !asked && isBare(m, text);
   if (r.to !== "answer") await closeQuestions(d, id);
   if (r.to === "help") {
     await d.tg.send(me, ui.HELP, {reply_markup: ui.HELP_BUTTONS});
@@ -248,9 +254,11 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     const u = await userWallet(d.db, d.env, id, d.now);
     if (r.to === "answer" && pending!.t === "key") return onKey(d, u, m, text);
     if (r.to === "answer" && isFleet(pending!)) return onFleetTyped(d, u, text, pending, (ref) => findToken(d, u, ref));
+    if (r.to === "answer" && isAuto(pending!)) return onAutoTyped(d, u, text, pending);
     if (r.to === "answer") return onTyped(d, u, text, pending!);
     if (r.to === "token") {
       const token = await findToken(d, u, r.ref);
+      if (token && paste && (await autoBuy(d, u, token, m.message_id))) return;
       return token ? openCard(d, u, {token, side: "b", amt: "", slip: u.slippage, w: u.n}) : undefined;
     }
     if (r.to !== "screen") return;
@@ -259,6 +267,7 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     if (r.cmd === "withdraw") return askWithdraw(d, u);
     if (r.cmd === "referral") return refer(d, u);
     if (r.cmd === "fleet") return fleetHome(d, u);
+    if (r.cmd === "autobuy") return autoScreen(d, u);
     return menu(d, u);
   });
 }
@@ -334,11 +343,11 @@ async function askConfirm(d: Deps, u: TradeUser, to: string, c: ui.Coin, a: bigi
 
 async function onTyped(d: Deps, active: TradeUser, text: string, p: NonNullable<Awaited<ReturnType<typeof getPending>>>) {
   // The answer belongs to the wallet the question was asked for, also when another one was picked since.
-  const n = p.t === "ca" || p.t === "key" || isFleet(p) ? active.n : "state" in p ? (ui.unpack(p.state)?.s.w ?? 1) : (p.w ?? 1);
+  const n = p.t === "ca" || p.t === "key" || isFleet(p) || isAuto(p) ? active.n : "state" in p ? (ui.unpack(p.state)?.s.w ?? 1) : (p.w ?? 1);
   const u = await walletN(d, active, n);
   const id = Number(u.user_id);
   const say = (t: string) => d.tg.send(u.user_id, t);
-  if (isFleet(p)) return;
+  if (isFleet(p) || isAuto(p)) return;
   if (p.t === "wtoken") {
     const ticker = tickerIn(text);
     const at = tokenIn(text);
@@ -454,6 +463,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       return;
     }
     const u = active;
+    if (data.startsWith("t:au")) return onAutoTap(d, u, data, on, answer);
     if (data.startsWith("t:f")) return onFleetTap(d, u, data, on, answer);
     const wa = /^t:wa:(25|50|100)$/.exec(data);
     // The wallet is on the button, so the key shown is the one that was asked for.

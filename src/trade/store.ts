@@ -98,6 +98,18 @@ CREATE TABLE IF NOT EXISTS fleet_items (
 );
 `;
 
+/** Kept equal to migrations/0010 by a test. */
+export const AUTO_TABLES = `
+CREATE TABLE IF NOT EXISTS auto_buy (
+  user_id TEXT PRIMARY KEY,
+  active INTEGER NOT NULL DEFAULT 0,
+  amt TEXT NOT NULL DEFAULT '',
+  own TEXT NOT NULL DEFAULT '',
+  slip INTEGER NOT NULL DEFAULT 500,
+  wallets INTEGER NOT NULL DEFAULT 0
+);
+`;
+
 /** Columns added to `trades` later. The defaults are right for every older trade: wallet 1, nobody referred them. */
 const MORE_COLUMNS: Record<string, string> = {
   w: "INTEGER NOT NULL DEFAULT 1",
@@ -114,7 +126,7 @@ const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES + AUTO_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
   const have = new Set(((await db.prepare("SELECT name FROM pragma_table_info('trades')").all<{name: string}>()).results ?? []).map((c) => c.name));
   for (const [name, type] of Object.entries(MORE_COLUMNS)) {
     if (have.has(name)) continue;
@@ -303,7 +315,9 @@ export type Pending =
   | {t: "fleetcoin"}
   | {t: "fleetto"; token: string}
   | {t: "fleetsend"; token: string; to: string}
-  | {t: "fleetshare"; from: number};
+  | {t: "fleetshare"; from: number}
+  // Auto buy (auto.ts).
+  | {t: "autoamt" | "autoeach" | "autoslip"};
 
 const PENDING_MS = 10 * 60_000;
 export const setPending = (db: D1Database, id: number, p: Pending, now = Date.now()) => setMeta(db, `tp:${id}`, JSON.stringify(p), now);
