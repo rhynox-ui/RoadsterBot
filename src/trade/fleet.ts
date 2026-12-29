@@ -144,7 +144,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
   const picked = sum((w) => s.has(w.n));
   const text = [
     "🚗 <b>My fleet</b>",
-    "Many cars, one driver. Tick wallets, then buy, sell or send with all of them at once.",
+    "Many cars, one driver. Tick wallets, then buy, sell or withdraw with all of them at once.",
     "",
     ...all.map((w, i) => `${s.has(w.n) ? "✅" : "▫️"} <b>${w.n}</b> · ${ui.core(bal[i])} · <code>${short(w.address)}</code>`),
     "",
@@ -159,7 +159,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
       [{text: "✅ Select all", callback_data: "t:f+all"}, {text: "✖️ Clear", callback_data: "t:f-all"}],
       ...(card ? [[{text: "↩️ Back to the order", callback_data: ui.pack("f", card.s)}]] : []),
       [{text: "🟢 Buy", callback_data: "t:fb"}, {text: "🔴 Sell", callback_data: "t:fv"}],
-      [{text: "📤 Send", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
+      [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
       ...(more.length ? [more.map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))] : []),
       [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN],
     ],
@@ -245,6 +245,13 @@ async function tokenPlan(d: Deps, s: ui.State): Promise<Omit<Plan, "items">> {
   return {kind: s.side === "b" ? "buy" : "sell", token: s.token, symbol: t?.symbol || "TOKEN", decimals: t?.decimals ?? 18, slip: s.slip, to: "", from: 0};
 }
 
+/** On the normal withdraw screen: the same for many wallets. Nothing for people with one wallet. */
+export async function manyButton(d: Deps, u: TradeUser): Promise<{text: string; callback_data: string} | undefined> {
+  const {all, on} = await ticked(d, u);
+  if (all.length < 2) return;
+  return on.length ? {text: `🚗 From my fleet (${count(on.length)} ticked)`, callback_data: "t:fs"} : {text: "🚗 From many wallets at once", callback_data: "t:f"};
+}
+
 /* ---------- send and distribute ---------- */
 
 /** Sending, 1: what. */
@@ -257,7 +264,7 @@ async function askCoin(d: Deps, u: TradeUser, sel: Wallet[]) {
     if (i) coins.push({text: `${(i.symbol || "TOKEN").slice(0, 16)} · ${amount(ui.n18(sum, i.decimals))}`, callback_data: `t:fn:${t.slice(2)}`});
   }
   await setPending(d.db, Number(u.user_id), {t: "fleetcoin"}, d.now);
-  await say(d, u, `📤 <b>Send from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`, [...coins.map((c) => [c]), [{text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, `📤 <b>Withdraw from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`, [...coins.map((c) => [c]), [{text: "🚗 Change wallets", callback_data: "t:f"}, {text: "Cancel", callback_data: "t:f"}]]);
 }
 /** 2: where to. */
 async function askTo(d: Deps, u: TradeUser, token: string) {
@@ -265,7 +272,7 @@ async function askTo(d: Deps, u: TradeUser, token: string) {
   if (!t) return void (await say(d, u, "I can't read a token at that address on Core. Check it and try again."));
   await setPending(d.db, Number(u.user_id), {t: "fleetto", token}, d.now);
   const all = await walletsOf(d.db, u.user_id);
-  await say(d, u, `📤 <b>Send ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Tap one of your wallets to collect everything there, or send me an address (Core network).`, [...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [{text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, `📤 <b>Withdraw ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Tap one of your wallets to collect everything there, or send me an address (Core network).`, [...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [{text: "Cancel", callback_data: "t:f"}]]);
 }
 /** 3: how much from each. */
 async function askSend(d: Deps, u: TradeUser, token: string, to: string) {

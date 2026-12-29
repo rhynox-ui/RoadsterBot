@@ -237,6 +237,31 @@ test("send CORE and tokens from many wallets: to one of mine, or to an address, 
   }
 });
 
+test("/withdraw offers the fleet too: the ticked wallets, or a place to tick them; nothing with one wallet", async () => {
+  const x = setup();
+  try {
+    await x.fund("30");
+    await x.say("/withdraw");
+    assert.ok(!/🚗/.test(buttons(x)));
+    const ws = await fleet(x, 3, "30");
+    await x.tap("t:f-all");
+    await x.say("/withdraw");
+    assert.match(buttons(x), /From many wallets at once","callback_data":"t:f"/);
+    await x.tap("t:f+all");
+    await x.say("/withdraw");
+    assert.match(buttons(x), /From my fleet \(3 wallets ticked\)","callback_data":"t:fs"/);
+    await x.tap("t:fs");
+    assert.match(done(x), /Withdraw from 3 wallets/);
+    await x.tap("t:fn:core");
+    await x.say(OUT);
+    await x.tap("t:fa100");
+    await go(x);
+    assert.ok(x.s.core.get(OUT.toLowerCase())! > 89n * E18 && ws.every((w) => x.s.core.get(w)! < E18 / 10n));
+  } finally {
+    x.web.restore();
+  }
+});
+
 test("cut off in the middle: the every-minute job finishes the rest, nothing twice, and nothing else starts meanwhile", async () => {
   const x = setup({hold: true});
   try {

@@ -11,7 +11,7 @@ import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
-import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, onFleetTap, onFleetTyped, openJob} from "./fleet";
+import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, manyButton, onFleetTap, onFleetTyped, openJob} from "./fleet";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -310,7 +310,7 @@ async function askWithdraw(d: Deps, u: TradeUser) {
   const [core, held] = await Promise.all([needCoin(d, u), heldTokens(d, u)]);
   const tokens = (await Promise.all(held.map((h) => coinOf(d, u, h.t).catch(() => null)))).filter((c): c is ui.Coin => c !== null);
   await setPending(d.db, Number(u.user_id), {t: "wtoken", w: u.n}, d.now);
-  await d.tg.send(u.user_id, ui.pickText(await nameOf(d, u)), {reply_markup: ui.pickButtons([core, ...tokens], u.n)});
+  await d.tg.send(u.user_id, ui.pickText(await nameOf(d, u)), {reply_markup: ui.pickButtons([core, ...tokens], u.n, await manyButton(d, u))});
 }
 
 /** 2. Where to. */

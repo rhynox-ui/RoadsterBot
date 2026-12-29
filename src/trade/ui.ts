@@ -191,9 +191,9 @@ export const HELP = [
   "3️⃣ Pick an amount, then tap 🟢 <b>BUY</b>",
   "4️⃣ To sell: 📊 Positions → 🔴 Sell → pick how much",
   "",
-  "📤 Withdraw sends your CORE or any token to any wallet.",
+  "📤 Withdraw sends your CORE or any token to any wallet, from one wallet or from many at once.",
   "👛 Wallet → ➕ New wallet: have up to 20 wallets, and tap one to trade with it.",
-  "🚗 My fleet (/fleet): tick many wallets, then buy, sell or send with all of them at once. Distribute shares CORE from one wallet to the others.",
+  "🚗 My fleet (/fleet): tick many wallets, then buy, sell or withdraw with all of them at once. Distribute shares CORE from one wallet to the others.",
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key. Save it, and never share it.",
@@ -357,8 +357,9 @@ export function typedAmount(text: string, c: Coin): bigint | null {
   return n > 0n ? n : null;
 }
 export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`;
-export const pickButtons = (cs: Coin[], w: number): Markup => ({
-  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), [{text: "Cancel", callback_data: "t:menu"}]],
+/** `many`: a way to withdraw from more wallets than this one. */
+export const pickButtons = (cs: Coin[], w: number, many?: Btn): Markup => ({
+  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), ...(many ? [[many]] : []), [{text: "Cancel", callback_data: "t:menu"}]],
 });
 export const withdrawText = (c: Coin, to: string, from = "") =>
   `📤 <b>Withdraw ${symOf(c)}</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${amount(n18(c.max, c.decimals))} ${symOf(c)}</b>.\n\nPick how much, or tap ✏️ Custom:`;
