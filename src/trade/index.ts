@@ -79,8 +79,12 @@ async function redraw(d: Deps, u: TradeUser, on: any, s: ui.State, fresh = false
 
 async function menu(d: Deps, u: TradeUser, on?: any) {
   await visit(d.db, u.user_id, "t:menu");
-  const [bal, usd, name, auto] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), nameOf(d, u), autoLine(d, u)]);
-  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name, auto), ui.MENU);
+  const all = await walletsOf(d.db, u.user_id);
+  // The menu must open even when the other wallets can't be read now: then it leaves out the total.
+  const [bals, usd, name, auto] = await Promise.all([all.length > 1 ? coreIn(d.client, all).catch(() => null) : null, usdNow(d), nameOf(d, u), autoLine(d, u)]);
+  const bal = bals?.[all.findIndex((w) => w.n === u.n)] ?? (await d.client.getBalance({address: u.address}));
+  const total = bals ? {n: all.length, bal: bals.reduce((a, b) => a + b, 0n)} : null;
+  await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name, auto, total), ui.MENU);
 }
 async function wallet(d: Deps, u: TradeUser, on?: any) {
   await visit(d.db, u.user_id, "t:wal");

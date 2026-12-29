@@ -155,7 +155,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
   };
 }
 
-export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = "") =>
+export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = "", total: {n: number; bal: bigint} | null = null) =>
   [
     "🏎️ <b>Roadster Trade</b>",
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
@@ -165,6 +165,7 @@ export const menuText = (address: string, bal: bigint, usd: number | null, name 
     "",
     `👛 ${name || "Balance"}: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     `<code>${address}</code>`,
+    ...(total ? ["", `💰 Total in your ${total.n} wallets: <b>${core(total.bal)}</b>${usdOf(usd ? n18(total.bal) * usd : null)}`] : []),
     ...(auto ? ["", auto] : []),
     "",
     "Tap a button below. 👇",
@@ -242,7 +243,7 @@ export const walletsText = (ws: {n: number; address: string; bal: bigint}[], on:
     ...ws.flatMap((w) => [`${w.n === on ? "✅" : "▫️"} <b>${walletName(w.n)}</b>: ${core(w.bal)}${usdOf(usd ? n18(w.bal) * usd : null)}`, `<code>${w.address}</code>`]),
     "",
     "Send only coins on the <b>Core</b> network. Every wallet has its own key: save each one with <b>Export key</b>.",
-    "📤 Withdraw, 🔑 Export key and 📊 Positions are for the wallet you trade with.",
+    "📤 Withdraw asks which wallets first. 🔑 Export key and 📊 Positions are for the wallet you trade with.",
   ].join("\n");
 export const walletButtons = (ns: number[], on: number, next: number | undefined, gone: boolean): Markup => {
   const count = ns.length;

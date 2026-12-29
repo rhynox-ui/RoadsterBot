@@ -307,6 +307,25 @@ test("/distribute, from the menu: step 1 with the wallets; with one wallet it of
   }
 });
 
+test("the menu shows the total CORE of all wallets; with one wallet only its own balance", async () => {
+  const x = setup();
+  try {
+    await x.fund("30");
+    await x.say("/start");
+    assert.match(done(x), /30 CORE/);
+    assert.doesNotMatch(done(x), /Total/);
+    const ws = await fleet(x, 3, "30");
+    x.s.core.set(ws[2], 1_000n * E18);
+    await x.say("/start");
+    assert.match(done(x), /Wallet 1: <b>30 CORE<[\s\S]*Total in your 3 wallets: <b>1,060 CORE<\/b>/);
+    await x.tap("t:wu:3");
+    await x.tap("t:menu");
+    assert.match(done(x), /Wallet 3: <b>1,000 CORE<[\s\S]*Total in your 3 wallets: <b>1,060 CORE/);
+  } finally {
+    x.web.restore();
+  }
+});
+
 test("cut off in the middle: the every-minute job finishes the rest, nothing twice, and nothing else starts meanwhile", async () => {
   const x = setup({hold: true});
   try {
