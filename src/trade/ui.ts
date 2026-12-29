@@ -361,6 +361,10 @@ export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}`
 export const pickButtons = (cs: Coin[], w: number, many?: Btn): Markup => ({
   inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), ...(many ? [[many]] : []), [{text: "Cancel", callback_data: "t:menu"}]],
 });
+/** Asks for an address and opens the keyboard. */
+export const PASTE = "📋 Paste the wallet address here and send it. It must be on the <b>Core</b> network and starts with 0x.";
+export const PASTE_REPLY = {force_reply: true, input_field_placeholder: "0x…"};
+export const pasteBtn = (data: string): Btn => ({text: "📋 Paste a wallet address", callback_data: data});
 export const withdrawText = (c: Coin, to: string, from = "") =>
   `📤 <b>Withdraw ${symOf(c)}</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${amount(n18(c.max, c.decimals))} ${symOf(c)}</b>.\n\nPick how much, or tap ✏️ Custom:`;
 export const WITHDRAW: Markup = {

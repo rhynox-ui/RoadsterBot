@@ -321,7 +321,7 @@ async function askTo(d: Deps, u: TradeUser, token?: string) {
   await setPending(d.db, Number(u.user_id), {t: "to", ...(token ? {token} : {}), w: u.n}, d.now);
   const all = await walletsOf(d.db, u.user_id);
   const mine = all.filter((w) => w.n !== u.n).map((w) => ({text: `➡️ My ${ui.walletName(w.n)}`, callback_data: `t:to:${w.n}`}));
-  await d.tg.send(u.user_id, `📤 <b>Withdraw ${esc(c.symbol.slice(0, 16))}</b>${mine.length ? ` from ${ui.walletName(u.n)}` : ""}\nSend me the address it should go to (Core network)${mine.length ? ", or pick one of your wallets" : ""}.`, {reply_markup: {inline_keyboard: [...(mine.length > 4 ? ui.grid(mine.map((b) => ({...b, text: b.text.replace("My Wallet ", "")})), 5) : ui.grid(mine, 2)), [{text: "Cancel", callback_data: "t:menu"}]]}});
+  await d.tg.send(u.user_id, `📤 <b>Withdraw ${esc(c.symbol.slice(0, 16))}</b>${mine.length ? ` from ${ui.walletName(u.n)}` : ""}\nSend me the address it should go to (Core network)${mine.length ? ", or pick one of your wallets" : ""}.`, {reply_markup: {inline_keyboard: [[ui.pasteBtn("t:tp")], ...(mine.length > 4 ? ui.grid(mine.map((b) => ({...b, text: b.text.replace("My Wallet ", "")})), 5) : ui.grid(mine, 2)), [{text: "Cancel", callback_data: "t:menu"}]]}});
 }
 
 /** 4. Are you sure. (3, how much, is in onTyped.) */
@@ -495,6 +495,12 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
     }
     const wc = /^t:wc:(core|[0-9a-f]{40}):([1-9]\d?)$/.exec(data);
     if (wc) return askTo(d, await walletN(d, u, Number(wc[2])), wc[1] === "core" ? undefined : `0x${wc[1]}`);
+    if (data === "t:tp") {
+      const w = await getPending(d.db, id, d.now);
+      if (w?.t !== "to") return void (await d.tg.send(me, "That withdrawal is too old. Start again from 📤 Withdraw."));
+      await setPending(d.db, id, w, d.now);
+      return void (await d.tg.send(me, ui.PASTE, {reply_markup: ui.PASTE_REPLY}));
+    }
     const to = /^t:to:([1-9]\d?)$/.exec(data);
     if (to) {
       const w = await getPending(d.db, id, d.now);

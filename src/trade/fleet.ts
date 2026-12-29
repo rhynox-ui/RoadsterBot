@@ -272,7 +272,7 @@ async function askTo(d: Deps, u: TradeUser, token: string) {
   if (!t) return void (await say(d, u, "I can't read a token at that address on Core. Check it and try again."));
   await setPending(d.db, Number(u.user_id), {t: "fleetto", token}, d.now);
   const all = await walletsOf(d.db, u.user_id);
-  await say(d, u, `📤 <b>Withdraw ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Tap one of your wallets to collect everything there, or send me an address (Core network).`, [...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [{text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, `📤 <b>Withdraw ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Paste any wallet address (Core network), or tap one of your own wallets to collect everything there.`, [[ui.pasteBtn("t:fp")], ...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [{text: "Cancel", callback_data: "t:f"}]]);
 }
 /** 3: how much from each. */
 async function askSend(d: Deps, u: TradeUser, token: string, to: string) {
@@ -618,6 +618,11 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
   if (to) {
     const w = await getUser(d.db, id, Number(to[1]));
     return p?.t === "fleetto" && w ? askSend(d, u, p.token, w.address) : old();
+  }
+  if (f === "p") {
+    if (p?.t !== "fleetto") return old();
+    await setPending(d.db, id, p, d.now);
+    return d.tg.send(u.user_id, ui.PASTE, {reply_markup: ui.PASTE_REPLY});
   }
   const cut = /^a(25|50|100)$/.exec(f);
   if (cut) return p?.t === "fleetsend" ? sendPlan(d, u, p, sel.map((w) => ({n: w.n, amt: `${cut[1]}%`}))) : old();

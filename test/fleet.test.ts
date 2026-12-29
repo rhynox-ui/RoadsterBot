@@ -253,9 +253,21 @@ test("/withdraw offers the fleet too: the ticked wallets, or a place to tick the
     await x.tap("t:fs");
     assert.match(done(x), /Withdraw from 3 wallets/);
     await x.tap("t:fn:core");
+    assert.match(buttons(x), /Paste a wallet address","callback_data":"t:fp"/);
+    await x.tap("t:fp");
+    assert.match(buttons(x), /force_reply/);
     await x.say(OUT);
     await x.tap("t:fa100");
     await go(x);
+    // The same on the withdraw screen of one wallet.
+    x.s.core.set(ws[0], E18);
+    await x.say("/withdraw");
+    await x.tap("t:wc:core:1");
+    assert.match(buttons(x), /Paste a wallet address","callback_data":"t:tp"/);
+    await x.tap("t:tp");
+    await x.say(OUT);
+    assert.match(done(x), new RegExp(`Withdraw CORE[\\s\\S]*${OUT}`));
+    x.s.core.set(ws[0], 0n);
     assert.ok(x.s.core.get(OUT.toLowerCase())! > 89n * E18 && ws.every((w) => x.s.core.get(w)! < E18 / 10n));
   } finally {
     x.web.restore();
