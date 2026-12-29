@@ -157,7 +157,7 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
 
 export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = "", total: {n: number; bal: bigint} | null = null) =>
   [
-    "🏎️ <b>Roadster Trade</b>",
+    `🏎️ <b>Roadster Trade</b> · Auto buy ${auto ? "🟢 ON" : "🔴 OFF"}`,
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
     "",
     "• Send a <b>token address</b>, memeko link or $TICKER to pull up a buy card",

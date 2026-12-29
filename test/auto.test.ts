@@ -28,8 +28,10 @@ const later = (x: X) => x.db.prepare("DELETE FROM meta WHERE key LIKE 'autolast:
 test("off until turned on; then a pasted address buys in every chosen wallet, without a question", async () => {
   const x = setup();
   try {
+    await x.say("/start");
+    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🔴 OFF/.test(t)));
     await x.say("/autobuy");
-    assert.match(x.texts().at(-1)!, /Auto buy: OFF/);
+    assert.match(x.texts().at(-1)!, /Auto buy: OFF 🔴/);
     await x.tap("t:auon");
     assert.match(alert(x), /how much CORE/, "not without an amount");
     const ws = await ready(x, 20, false);
@@ -45,13 +47,15 @@ test("off until turned on; then a pasted address buys in every chosen wallet, wi
     assert.equal(x.texts().filter((t) => /Bought[\s\S]*Spent: 30 CORE[\s\S]*20 of 20/.test(t)).length, 1);
     assert.ok(!x.calls.some((c) => /t:fk:/.test(JSON.stringify(c.body))), "nothing to confirm");
     await x.say("/start");
-    assert.ok(x.texts().some((t) => /Auto buy is <b>ON<\/b>[\s\S]*30 CORE in 20 wallets/.test(t)));
+    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🟢 ON[\s\S]*Auto buy is <b>ON<\/b>[\s\S]*30 CORE in 20 wallets/.test(t)));
     // Sell under the result: with the wallets that bought.
     const sell = /t:fq:[0-9a-f]{8}/.exec(x.calls.map((c) => JSON.stringify(c.body.reply_markup ?? "")).join(""))![0];
     await x.tap("t:f-all");
     await x.tap(sell);
     assert.match(x.texts().at(-1)!, /SELL ROADSTER with my fleet[\s\S]*20 wallets ticked/);
     await x.tap("t:auoff");
+    await x.tap("t:menu");
+    assert.match(x.texts().at(-1)!, /Auto buy 🔴 OFF/);
     await later(x);
     await x.say(TOKEN);
     assert.equal(buys(x).length, 20);

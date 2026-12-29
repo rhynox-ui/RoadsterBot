@@ -64,7 +64,7 @@ export async function autoScreen(d: Deps, u: TradeUser, on?: any) {
   const sum = total(items);
   const own = s.own ? [...new Set(items.map((i) => i.amt))].map((a) => `• ${ranges(items.filter((i) => i.amt === a).map((i) => i.n))}: <b>${a} CORE</b> each`) : [];
   const text = [
-    `⚡ <b>Auto buy: ${s.active ? "ON 🟢" : "OFF ⚪"}</b>`,
+    `⚡ <b>Auto buy: ${s.active ? "ON 🟢" : "OFF 🔴"}</b>`,
     "When it is on, paste a token address or its link here and I buy it right away, with this setup. I don't ask again.",
     "",
     `👛 Wallets: <b>${picked.length ? ranges(picked) : "none yet"}</b>`,
