@@ -9,7 +9,7 @@ import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
-import {ensureTradeTables, position, setPending, AUTO_TABLES, GONE_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
+import {ensureTradeTables, position, setPending, AUTO_TABLES, GONE_TABLES, FOUND_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
@@ -23,6 +23,7 @@ test("trading tables = migration 0006", () => {
   assert.equal(strip(REFER_TABLES), strip(readFileSync(new URL("../migrations/0008_referrals.sql", import.meta.url), "utf8")));
   assert.equal(strip(AUTO_TABLES), strip(readFileSync(new URL("../migrations/0010_auto.sql", import.meta.url), "utf8")));
   assert.equal(strip(GONE_TABLES), strip(readFileSync(new URL("../migrations/0011_gone.sql", import.meta.url), "utf8")));
+  assert.equal(strip(FOUND_TABLES), strip(readFileSync(new URL("../migrations/0012_wallet_tokens.sql", import.meta.url), "utf8")));
   assert.equal(strip(FLEET_TABLES), strip(readFileSync(new URL("../migrations/0009_fleet.sql", import.meta.url), "utf8")));
 });
 
@@ -829,8 +830,9 @@ test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact y
     const w = (await x.wallet())!;
     const had = 98_010n * E18;
     await x.tap("t:wd");
-    const pick = x.calls.at(-1)!.body;
-    assert.match(JSON.stringify(pick.reply_markup), /CORE · 900.*ROADSTER · 98,010.*Cancel/);
+    assert.match(JSON.stringify(x.calls.at(-1)!.body.reply_markup), /CORE · 900.*My tokens.*Cancel/);
+    await x.tap("t:wl:0:1");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body.reply_markup), /ROADSTER · 98,010.*Cancel/);
     await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
     assert.match(x.texts().at(-1)!, /Withdraw ROADSTER/);
     for (const bad of ["hello", w, TOKEN]) await x.say(bad);
@@ -884,7 +886,8 @@ test("withdraw a token to your own other wallet, or one that isn't listed; posit
     const [two] = await listed(x);
     x.s.tokens.set((await x.wallet())!, 500n * E18);
     await x.tap("t:wd");
-    assert.ok(!/ROADSTER/.test(JSON.stringify(x.calls.at(-1)!.body.reply_markup)), "a token the bot has not seen yet");
+    await x.tap("t:wl:0:1");
+    assert.ok(!/ROADSTER/.test(JSON.stringify(x.calls.at(-1)!.body.reply_markup)), "nothing on the chain says it was sent here");
     await x.say(OUT);
     assert.match(x.texts().at(-1)!, /Tap what you want to send first/);
     await x.say(TOKEN);

@@ -368,11 +368,35 @@ export function typedAmount(text: string, c: Coin): bigint | null {
   const n = parseUnits(`${m[1]}.${m[2] ?? "0"}`, c.decimals);
   return n > 0n ? n : null;
 }
-export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`;
-/** `many`: a way to withdraw from more wallets than this one. */
-export const pickButtons = (cs: Coin[], w: number, many?: Btn): Markup => ({
-  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), ...(many ? [[many]] : []), [BACK, {text: "Cancel", callback_data: "t:menu"}]],
+export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send: CORE, or one of your tokens?`;
+/** CORE or a token first. `many`: a way to withdraw from more wallets than this one. */
+export const pickButtons = (core: string, coreGo: string, tokensGo: string, more: Btn[][] = [], cancel = "t:menu"): Markup => ({
+  inline_keyboard: [[{text: `CORE · ${core}`, callback_data: coreGo}], [{text: "🪙 My tokens", callback_data: tokensGo}], ...more, [BACK, {text: "Cancel", callback_data: cancel}]],
 });
+/** Tokens on one page of "My tokens". */
+export const PER_PAGE = 8;
+export const tokensText = (where: string, n: number, hidden: number) =>
+  [
+    `🪙 <b>My tokens</b> · ${where}`,
+    n ? `${n} token${n === 1 ? "" : "s"}. Tap the one you want to send.` : "I found no tokens here.",
+    "",
+    "Don't see a token? Send me its <b>address</b>.",
+    ...(hidden ? ["", `⚠️ ${hidden} left out: ${hidden === 1 ? "its name is" : "their names are"} a link or an offer, like scam airdrops use.`] : []),
+  ].join("\n");
+/** `pick` + the token's address, `turn` + the page number: what the buttons send. */
+export function tokensButtons(held: {token: string; symbol: string; decimals: number; n: bigint}[], page: number, pick: (t: string) => string, turn: (p: number) => string): Markup {
+  const pages = Math.max(1, Math.ceil(held.length / PER_PAGE));
+  const at = Math.min(Math.max(0, page), pages - 1);
+  // Two tokens with one name (one may be a fake): the end of the address tells them apart.
+  const twice = (s: string) => held.filter((h) => h.symbol.toLowerCase() === s.toLowerCase()).length > 1;
+  return {
+    inline_keyboard: [
+      ...held.slice(at * PER_PAGE, (at + 1) * PER_PAGE).map((h) => [{text: `${h.symbol.slice(0, 16)}${twice(h.symbol) ? ` (…${h.token.slice(-4)})` : ""} · ${amount(n18(h.n, h.decimals))}`, callback_data: pick(h.token.slice(2))}]),
+      ...(pages > 1 ? [[{text: "◀️", callback_data: turn((at + pages - 1) % pages)}, {text: `${at + 1} / ${pages}`, callback_data: turn(at)}, {text: "▶️", callback_data: turn((at + 1) % pages)}]] : []),
+      [BACK, {text: "Cancel", callback_data: "t:menu"}],
+    ],
+  };
+}
 /** Asks for an address and opens the keyboard. */
 export const PASTE = "📋 Paste the wallet address here and send it. It must be on the <b>Core</b> network and starts with 0x.";
 export const PASTE_REPLY = {force_reply: true, input_field_placeholder: "0x…"};

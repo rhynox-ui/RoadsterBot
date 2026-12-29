@@ -3,7 +3,7 @@
 import {isAddress as isRealAddress, parseEther} from "viem";
 import {erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
-import {esc} from "../format";
+import {amount, esc} from "../format";
 import {ensureToken, searchMemeko} from "../market";
 import {balances, claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, withdraw, withdrawToken, withLock} from "./engine";
 import {sendCard, tokenInfo} from "./info";
@@ -12,6 +12,7 @@ import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./r
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
 import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, manyButton, onFleetTap, onFleetTyped, openJob} from "./fleet";
+import {tokensOf} from "./found";
 import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} from "./auto";
 import {backTo, sendsNew, visit} from "./nav";
 import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
@@ -324,13 +325,22 @@ const needCoin = async (d: Deps, u: TradeUser, token?: string) => {
   return c;
 };
 
-/** 1. What to send. */
+/** 1. What to send: CORE, or one of the tokens. */
 async function askWithdraw(d: Deps, u: TradeUser) {
-  const [core, held] = await Promise.all([needCoin(d, u), heldTokens(d, u)]);
-  const tokens = (await Promise.all(held.map((h) => coinOf(d, u, h.t).catch(() => null)))).filter((c): c is ui.Coin => c !== null);
+  const core = await needCoin(d, u);
   await visit(d.db, u.user_id, "t:wd");
   await setPending(d.db, Number(u.user_id), {t: "wtoken", w: u.n}, d.now);
-  await d.tg.send(u.user_id, ui.pickText(await nameOf(d, u)), {reply_markup: ui.pickButtons([core, ...tokens], u.n, await manyButton(d, u))});
+  const many = await manyButton(d, u);
+  await d.tg.send(u.user_id, ui.pickText(await nameOf(d, u)), {reply_markup: ui.pickButtons(amount(ui.n18(core.max)), `t:wc:core:${u.n}`, `t:wl:0:${u.n}`, many ? [[many]] : [])});
+}
+
+/** 1b. Every token in the wallet, also those that were sent to it from outside. */
+async function askToken(d: Deps, u: TradeUser, page: number, on: any) {
+  if (!page) await d.tg.call("sendChatAction", {chat_id: u.user_id, action: "typing"});
+  const {held, hidden} = await tokensOf(d, u, [u.address], !page);
+  await visit(d.db, u.user_id, `t:wl:${page}:${u.n}`);
+  await setPending(d.db, Number(u.user_id), {t: "wtoken", w: u.n}, d.now);
+  await show(d, u.user_id, on, ui.tokensText(ui.walletName(u.n), held.length, hidden), ui.tokensButtons(held, page, (t) => `t:wc:${t}:${u.n}`, (p) => `t:wl:${p}:${u.n}`));
 }
 
 /** 2. Where to. */
@@ -524,6 +534,8 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       await setPending(d.db, id, {t: "wamount", to: w.to, ...(w.token ? {token: w.token} : {}), w: from.n}, d.now);
       return void (await d.tg.send(me, `Send how much <b>${esc(c.symbol.slice(0, 16))}</b>, like <b>250</b>, or a part like <b>30%</b>.`, {reply_markup: ui.backOnly}));
     }
+    const wl = /^t:wl:(\d{1,3}):([1-9]\d?)$/.exec(data);
+    if (wl) return askToken(d, await walletN(d, u, Number(wl[2])), Number(wl[1]), on);
     const wc = /^t:wc:(core|[0-9a-f]{40}):([1-9]\d?)$/.exec(data);
     if (wc) return askTo(d, await walletN(d, u, Number(wc[2])), wc[1] === "core" ? undefined : `0x${wc[1]}`);
     if (data === "t:tp") {

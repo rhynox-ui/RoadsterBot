@@ -218,6 +218,8 @@ test("send CORE and tokens from many wallets: to one of mine, or to an address, 
     await x.tap(pack("h", st("b", "10")));
     await go(x);
     await x.tap("t:fs");
+    assert.match(buttons(x), /CORE · .*My tokens/);
+    await x.tap("t:fl:0");
     assert.match(buttons(x), /ROADSTER · 39,20/);
     await x.tap(`t:fn:${TOKEN.slice(2)}`);
     await x.say(TOKEN);

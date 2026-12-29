@@ -124,6 +124,20 @@ CREATE TABLE IF NOT EXISTS trade_gone (
 CREATE INDEX IF NOT EXISTS trade_gone_user ON trade_gone(user_id);
 `;
 
+/** Tokens that were ever sent to a wallet, and the blocks read for it. Kept equal to migrations/0012 by a test. */
+export const FOUND_TABLES = `
+CREATE TABLE IF NOT EXISTS wallet_tokens (
+  address TEXT NOT NULL,
+  token TEXT NOT NULL,
+  PRIMARY KEY (address, token)
+);
+CREATE TABLE IF NOT EXISTS wallet_seen (
+  address TEXT PRIMARY KEY,
+  low INTEGER NOT NULL,
+  high INTEGER NOT NULL
+);
+`;
+
 /** Columns added to `trades` later. The defaults are right for every older trade: wallet 1, nobody referred them. */
 const MORE_COLUMNS: Record<string, string> = {
   w: "INTEGER NOT NULL DEFAULT 1",
@@ -140,7 +154,7 @@ const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES + AUTO_TABLES + GONE_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES + AUTO_TABLES + GONE_TABLES + FOUND_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
   const have = new Set(((await db.prepare("SELECT name FROM pragma_table_info('trades')").all<{name: string}>()).results ?? []).map((c) => c.name));
   for (const [name, type] of Object.entries(MORE_COLUMNS)) {
     if (have.has(name)) continue;

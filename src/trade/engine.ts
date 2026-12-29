@@ -160,7 +160,7 @@ async function gasPriceNow(client: PublicClient) {
 }
 
 /** Signs first and gives the hash before anything is sent, so a trade is always on record. */
-async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1, exact?: number): Promise<{raw: Hex; hash: Hex; nonce: number}> {
+async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1, exact?: number, maxGas?: bigint): Promise<{raw: Hex; hash: Hex; nonce: number}> {
   const account = privateKeyToAccount(walletKey(d.env, u));
   let gas = 0n;
   for (let i = 1; ; i++) {
@@ -173,6 +173,7 @@ async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?
       await sleep(1500);
     }
   }
+  if (maxGas && gas > maxGas) throw new TradeError("This token asks for a very high network fee to be sent, as scam tokens do. Nothing was sent.");
   const [count, gasPrice] = await Promise.all([d.client.getTransactionCount({address: u.address, blockTag: "pending"}), gasPriceNow(d.client)]);
   const nonce = exact ?? Math.max(count, minNonce);
   const raw = await account.signTransaction({type: "legacy", chainId: CHAIN_ID, nonce, gasPrice, gas: tx.data ? (gas * 13n) / 10n : gas, to: tx.to, data: tx.data, value: tx.value ?? 0n});
@@ -322,12 +323,15 @@ export async function withdraw(d: TradeDeps, u: TradeUser, o: {req: string; to: 
 /** What one token transfer may cost at most, so nobody is left with a question they can't finish. */
 export const transferGas = async (client: PublicClient) => (await gasPriceNow(client)) * 250_000n;
 
+/** A token's own code decides what sending it costs. Real tokens stay far below this. */
+const MAX_TRANSFER_GAS = 3_000_000n;
 export async function withdrawToken(d: TradeDeps, u: TradeUser, o: {req: string; to: string; token: string; symbol: string; decimals: number; amount: bigint; messageId: number | null}): Promise<Trade> {
   const token = o.token.toLowerCase() as Hex;
   const [have, gas] = await Promise.all([balances(d.client, u.address, token), transferGas(d.client)]);
   if (o.amount <= 0n || o.amount > have.tokens) throw new TradeError("You don't hold that many tokens.");
   if (have.core < gas) throw new TradeError("This wallet needs a little CORE for the network fee. Add about 0.1 CORE and try again.");
-  const signed = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "transfer", args: [o.to as Hex, o.amount]})}).catch((e) => {
+  const signed = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "transfer", args: [o.to as Hex, o.amount]})}, 0, 1, undefined, MAX_TRANSFER_GAS).catch((e) => {
+    if (e instanceof TradeError) throw e;
     if (/revert/i.test(`${(e as {details?: string}).details ?? ""} ${(e as Error).message}`)) throw new TradeError("This token didn't allow the transfer. Nothing was sent.");
     throw e;
   });

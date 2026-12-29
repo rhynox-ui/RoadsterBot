@@ -19,7 +19,7 @@ export const SECRET = "a long random text for the tests only 123456";
 /** A tiny Core: one memeko token at 1000 tokens per CORE with a 1% curve fee. Real signed transactions are read and applied. */
 export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; mute?: boolean} = {}) {
   const base = fakeClient({tokens: {[TOKEN]: {name: "Roadster", symbol: "ROADSTER", decimals: 18, supply: 10n ** 27n}}, curves: [TOKEN]}).client;
-  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[], broken: new Set<string>()};
+  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[], broken: new Set<string>(), others: new Map<string, {name: string; symbol: string; decimals: number; has: Map<string, bigint>}>(), moved: [] as {token: string; to: string; block: number; nft?: boolean}[], head: 30_000_000, asked: [] as [number, number][], widest: Infinity, gas: 200_000n};
   const lc = (x: string) => x.toLowerCase();
   const add = (m: Map<string, bigint>, a: string, v: bigint) => m.set(lc(a), (m.get(lc(a)) ?? 0n) + v);
   const buyOut = (v: bigint) => v * 990n;
@@ -31,7 +31,16 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
     getBalance: async ({address}: any) => s.core.get(lc(address)) ?? 0n,
     getGasPrice: async () => 60n * 10n ** 9n,
     getTransactionCount: async ({address}: any) => s.nonce.get(lc(address)) ?? 0,
-    estimateGas: async () => 200_000n,
+    estimateGas: async () => s.gas,
+    getBlockNumber: async () => BigInt(s.head),
+    // Every Transfer to the wallets asked about.
+    request: async ({method, params: [q]}: any) => {
+      assert.equal(method, "eth_getLogs");
+      const [from, to] = [parseInt(q.fromBlock, 16), parseInt(q.toBlock, 16)];
+      s.asked.push([from, to]);
+      if (to - from > s.widest) throw new Error("block range too large");
+      return s.moved.filter((m) => m.block >= from && m.block <= to && q.topics[2].includes(topic(m.to))).map((m) => ({address: m.token, topics: [q.topics[0], topic(CURVE), topic(m.to), ...(m.nft ? [topic(CURVE)] : [])]}));
+    },
     getTransactionReceipt: async ({hash}: any) => {
       const r = s.receipts.get(hash);
       if (!r || s.hold) throw new Error("not found");
@@ -40,6 +49,7 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
     readContract: async (q: any) => {
       if (q.functionName === "previewBuy") return [buyOut(q.args[1]), 0n, 0n, 0n, 0n];
       if (q.functionName === "previewSell") return [sellOut(q.args[1]), 0n, 0n];
+      if (q.functionName === "balanceOf" && s.others.has(lc(q.address))) return s.others.get(lc(q.address))!.has.get(lc(q.args[0])) ?? 0n;
       if (q.functionName === "balanceOf") return s.tokens.get(lc(q.args[0])) ?? 0n;
       if (q.functionName === "allowance") return s.allowed.get(lc(q.args[0])) ?? 0n;
       if (q.functionName === "totalSupply") {
@@ -52,7 +62,13 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
     },
     multicall: async (q: any) => {
       const r = await base.multicall(q);
-      const all = q.contracts.map((c: any, i: number) => (c.functionName === "balanceOf" ? {status: "success", result: lc(c.address) === TOKEN ? (s.tokens.get(lc(c.args[0])) ?? 0n) : 0n} : r[i]));
+      const known = (c: any, i: number) => (c.functionName === "balanceOf" ? {status: "success", result: lc(c.address) === TOKEN ? (s.tokens.get(lc(c.args[0])) ?? 0n) : 0n} : r[i]);
+      const all = q.contracts.map((c: any, i: number) => {
+        const t = s.others.get(lc(c.address));
+        if (!t) return known(c, i);
+        const v = c.functionName === "balanceOf" ? (t.has.get(lc(c.args[0])) ?? 0n) : c.functionName === "totalSupply" ? E18 : (t as any)[c.functionName];
+        return v === undefined ? {status: "failure"} : {status: "success", result: v};
+      });
       // Like viem: without failures allowed it gives the plain values.
       return q.allowFailure === false ? all.map((x: any) => x.result) : all;
     },
@@ -84,6 +100,14 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
             s.allowed.set(from, 0n);
             logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(CURVE)], data: data(n)}, {address: CURVE, topics: [TOPIC.sold, topic(TOKEN), topic(from)], data: data(n, sellOut(n), 0n, 0n, 0n, 0n, 0n, 0n)});
           }
+        } else if (s.others.has(lc(tx.to!))) {
+          const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
+          const {has} = s.others.get(lc(tx.to!))!;
+          assert.equal(f.functionName, "transfer");
+          const [to, n] = f.args as [string, bigint];
+          add(has, from, -n);
+          add(has, to, n);
+          logs.push({address: tx.to, topics: [TOPIC.transfer, topic(from), topic(to)], data: data(n)});
         } else if (lc(tx.to!) === TOKEN) {
           const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
           if (f.functionName === "approve") s.allowed.set(from, f.args[1]);

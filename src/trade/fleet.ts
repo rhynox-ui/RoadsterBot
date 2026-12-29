@@ -12,7 +12,8 @@ import {claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote,
 import {tokenInfo} from "./info";
 import {tickerIn, tokenIn, type Ref} from "./route";
 import {edit, show, usdNow, type Deps} from "./screen";
-import {addWallets, clearPending, getPending, getUser, MAX_WALLETS, setPending, tradedTokens, tradeOn, ensureTradeTables, walletsOf, type Pending, type Trade, type TradeUser} from "./store";
+import {addWallets, clearPending, getPending, getUser, MAX_WALLETS, setPending, tradeOn, ensureTradeTables, walletsOf, type Pending, type Trade, type TradeUser} from "./store";
+import {tokensOf} from "./found";
 import {visit} from "./nav";
 import * as ui from "./ui";
 
@@ -261,18 +262,21 @@ export async function manyButton(d: Deps, u: TradeUser): Promise<{text: string; 
 
 /* ---------- send and distribute ---------- */
 
-/** Sending, 1: what. */
+/** Sending, 1: CORE, or one of the tokens. */
 async function askCoin(d: Deps, u: TradeUser, sel: Wallet[]) {
-  const [core, known] = await Promise.all([coreIn(d.client, sel), tradedTokens(d.db, u.user_id)]);
-  const coins: {text: string; callback_data: string}[] = [{text: `CORE · ${amount(ui.n18(core.reduce((a, b) => a + b, 0n)))}`, callback_data: "t:fn:core"}];
-  for (const t of known.slice(0, 12)) {
-    const sum = (await tokensIn(d.client, t, sel).catch(() => [])).reduce((a, b) => a + b, 0n);
-    const i = sum > 0n ? await ensureToken(d.db, d.client, t) : null;
-    if (i) coins.push({text: `${(i.symbol || "TOKEN").slice(0, 16)} · ${amount(ui.n18(sum, i.decimals))}`, callback_data: `t:fn:${t.slice(2)}`});
-  }
+  const core = await coreIn(d.client, sel);
   await visit(d.db, u.user_id, "t:fs");
   await setPending(d.db, Number(u.user_id), {t: "fleetcoin"}, d.now);
-  await say(d, u, `📤 <b>Withdraw from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`, [...coins.map((c) => [c]), [{text: "🚗 Change wallets", callback_data: "t:f"}, ui.BACK]]);
+  const markup = ui.pickButtons(amount(ui.n18(core.reduce((a, b) => a + b, 0n))), "t:fn:core", "t:fl:0", [[{text: "🚗 Change wallets", callback_data: "t:f"}]], "t:f");
+  await d.tg.send(u.user_id, `📤 <b>Withdraw from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send: CORE, or one of your tokens?`, {reply_markup: markup});
+}
+/** 1b: every token in the ticked wallets, added up. */
+async function askToken(d: Deps, u: TradeUser, sel: Wallet[], page: number, on: any) {
+  if (!page) await d.tg.call("sendChatAction", {chat_id: u.user_id, action: "typing"});
+  const {held, hidden} = await tokensOf(d, u, sel.map((w) => w.address), !page);
+  await visit(d.db, u.user_id, `t:fl:${page}`);
+  await setPending(d.db, Number(u.user_id), {t: "fleetcoin"}, d.now);
+  await show(d, u.user_id, on, ui.tokensText(count(sel.length), held.length, hidden), ui.tokensButtons(held, page, (t) => `t:fn:${t}`, (p) => `t:fl:${p}`));
 }
 /** 2: where to. */
 async function askTo(d: Deps, u: TradeUser, token: string) {
@@ -643,8 +647,10 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
     return fleetHome(d, u, on);
   }
   const {on: sel} = await ticked(d, u);
-  if (["b", "v", "s"].includes(f) && !sel.length) return answer("Tick the wallets first, or tap ✅ Select all.");
+  const list = /^l:(\d{1,3})$/.exec(f);
+  if ((["b", "v", "s"].includes(f) || list) && !sel.length) return answer("Tick the wallets first, or tap ✅ Select all.");
   await answer();
+  if (list) return askToken(d, u, sel, Number(list[1]), on);
   const p = await getPending(d.db, id, d.now);
   const old = () => say(d, u, "That is too old. Start again from 🚗 My fleet.");
   const coin = /^n:(core|[0-9a-f]{40})$/.exec(f);
