@@ -48,7 +48,7 @@ test("Back walks the whole way, also after Refresh, and never in circles", async
     await x.tap("t:f");
     await x.tap("t:fs");
     await x.tap("t:fn:core");
-    assert.match(text(x), /Where should it go/);
+    assert.match(text(x), /Withdraw CORE[\s\S]*Where to\?/);
     await back(x);
     assert.match(text(x), /What do you want to send/);
     await back(x);

@@ -130,7 +130,7 @@ test("many wallets: the tokens added up, and sent from each", async () => {
     gift(x, addr(1), ws[1], 2n * E18, {symbol: "WEN"});
     gift(x, addr(1), ws[4], 3n * E18);
     await x.tap("t:fl:0");
-    assert.ok(!btns(x).some((b) => /WEN/.test(b.text)), "nothing ticked: no list");
+    assert.ok(btns(x).some((b) => /WEN/.test(b.text)), "nothing ticked yet: of all wallets");
     await x.tap("t:f+all");
     await x.tap("t:fs");
     assert.ok(btns(x).some((b) => b.text === "CORE · 5") && btns(x).some((b) => b.callback_data === "t:fl:0"));
