@@ -4,9 +4,9 @@ import {getMeta, setMeta} from "../db";
 
 const key = (user: string) => `nav:${user}`;
 /** The same page with another choice on it (amount, wallet, token) is still one page. */
-const family = (data: string) => data.replace(/^t:([of]):[0-9a-f]{40}:.*$/, "t:$1:").replace(/^t:(wc|wl|fn|fl|kx):.*$/, "t:$1").replace(/^t:fd\d+(?::[0-9a-f]{40})?$/, "t:fd").replace(/^t:fm.*$/, "t:fm").replace(/^t:fv$/, "t:fb").replace(/^t:d(?:[asw]|n:\d+)$/, "t:dn");
+const family = (data: string) => data.replace(/^t:([of]):[0-9a-f]{40}:.*$/, "t:$1:").replace(/^t:(wc|wl|fn|fl|kx):.*$/, "t:$1").replace(/^t:f([duh])\d+(?::[0-9a-f]{40})?$/, "t:f$1").replace(/^t:fm.*$/, "t:fm").replace(/^t:fv$/, "t:fb").replace(/^t:d(?:[asw]|n:\d+)$/, "t:dn");
 /** These send a new message; all others change the one with the button. */
-const SENDS = /^t:(wd|wc:.*|fs|fn:.*|fb|fv|fd|buy|wi|o:.*|alerts)$/;
+const SENDS = /^t:(fb|fv|buy|wi|o:.*|alerts)$/;
 export const sendsNew = (data: string) => SENDS.test(data);
 
 async function trail(db: D1Database, user: string): Promise<string[]> {

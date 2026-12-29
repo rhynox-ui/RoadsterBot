@@ -286,8 +286,8 @@ test("key not safe: a new wallet 1 at once, with coins in the old one, which sta
     assert.ok(!(await x.db.prepare("SELECT n FROM fleet_sel").all<{n: number}>()).results!.some((r) => r.n === 1));
     // The coins come out with the buttons under the message.
     await x.tap("t:wc:core:4");
-    await x.tap("t:to:1");
     await x.tap("t:wa:100");
+    await x.tap("t:to:1");
     await x.yes();
     assert.ok(x.s.core.get(all[0].address.toLowerCase())! > parseEther("39"));
     // Twenty wallets: says what to do.

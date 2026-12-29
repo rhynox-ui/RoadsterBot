@@ -38,8 +38,8 @@ test("withdraw asks CORE or my tokens; a token sent in from outside is listed an
     assert.deepEqual(btns(x).slice(0, 2).map((b) => b.text).sort(), ["USDT · 2.5", "WEN · 7"]);
     await x.tap(btns(x).find((b) => /USDT/.test(b.text))!.callback_data);
     assert.match(text(x), /Withdraw USDT/);
-    await x.say(OUT);
     await x.tap("t:wa:100");
+    await x.say(OUT);
     assert.match(text(x), /Send 2\.5 USDT\?/);
     assert.equal(x.s.sent.length, 0, "not before the yes");
     await x.yes();
@@ -132,14 +132,14 @@ test("many wallets: the tokens added up, and sent from each", async () => {
     await x.tap("t:fl:0");
     assert.ok(btns(x).some((b) => /WEN/.test(b.text)), "nothing ticked yet: of all wallets");
     await x.tap("t:f+all");
-    await x.tap("t:fs");
-    assert.ok(btns(x).some((b) => b.text === "CORE · 5") && btns(x).some((b) => b.callback_data === "t:fl:0"));
+    await x.tap("t:foc");
+    assert.ok(btns(x).some((b) => /^CORE · (5|4\.9\d*)$/.test(b.text)) && btns(x).some((b) => b.callback_data === "t:fl:0"));
     await x.tap("t:fl:0");
     assert.match(text(x), /My tokens<\/b> · 5 wallets/);
     assert.equal(btns(x)[0].text, "WEN · 5");
     await x.tap(btns(x)[0].callback_data);
-    await x.say(OUT);
     await x.tap("t:fa100");
+    await x.say(OUT);
     await x.tap(btns(x).find((b) => b.callback_data.startsWith("t:fk:"))!.callback_data);
     assert.equal(x.s.others.get(addr(1))!.has.get(OUT), 5n * E18);
   } finally {
@@ -152,8 +152,8 @@ test("a token whose transfer burns a huge network fee is stopped", async () => {
   try {
     gift(x, addr(1), w, E18, {symbol: "TRAP"});
     await x.tap(`t:wc:${addr(1).slice(2)}:1`);
-    await x.say(OUT);
     await x.tap("t:wa:100");
+    await x.say(OUT);
     x.s.gas = 20_000_000n;
     await x.yes();
     assert.equal(x.s.sent.length, 0);

@@ -89,6 +89,10 @@ test("an answer never buys: withdrawing a token, also when that question is old"
     await x.tap("t:f+all");
     await x.tap("t:fs");
     await x.say(TOKEN);
+    for (const page of ["t:foc", "t:fd1", "t:fu1", "t:fm1:0", "t:f-all", "t:fs", "t:fd"]) {
+      await x.tap(page);
+      if (page !== "t:f-all") await x.say(TOKEN);
+    }
     await setPending(x.db, USER, {t: "wtoken", w: 1}, Date.now() - 20 * 60_000);
     await x.say(TOKEN);
     await x.tap("t:auc");

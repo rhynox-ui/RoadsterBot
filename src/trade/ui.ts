@@ -368,10 +368,12 @@ export function typedAmount(text: string, c: Coin): bigint | null {
   const n = parseUnits(`${m[1]}.${m[2] ?? "0"}`, c.decimals);
   return n > 0n ? n : null;
 }
-export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send: CORE, or one of your tokens?`;
-/** CORE or a token first. `many`: a way to withdraw from more wallets than this one. */
-export const pickButtons = (core: string, coreGo: string, tokensGo: string, more: Btn[][] = [], cancel = "t:menu"): Markup => ({
-  inline_keyboard: [[{text: `CORE · ${core}`, callback_data: coreGo}], [{text: "🪙 My tokens", callback_data: tokensGo}], ...more, [BACK, {text: "Cancel", callback_data: cancel}]],
+/** One question on a page, always with the step, what was picked before and what to tap next. The last step is the summary. */
+export const stepText = (title: string, at: number, of: number, picked: string[], ask: string, ...more: string[]) => [`${title} · Step ${at} of ${of}`, ...picked.map((x) => `✅ ${x}`), "", `<b>${ask}</b>`, ...more].join("\n");
+export const pickText = (from = "") => stepText(`📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>`, 1, 3, [], "What do you want to send?", "👇 Tap CORE, or 🪙 My tokens to pick a token.");
+/** CORE or a token. */
+export const pickButtons = (core: string, coreGo: string, tokensGo: string, cancel = "t:menu"): Markup => ({
+  inline_keyboard: [[{text: `CORE · ${core}`, callback_data: coreGo}], [{text: "🪙 My tokens", callback_data: tokensGo}], [BACK, {text: "Cancel", callback_data: cancel}]],
 });
 /** Tokens on one page of "My tokens". */
 export const PER_PAGE = 8;
@@ -401,14 +403,14 @@ export function tokensButtons(held: {token: string; symbol: string; decimals: nu
 export const PASTE = "📋 Paste the wallet address here and send it. It must be on the <b>Core</b> network and starts with 0x.";
 export const PASTE_REPLY = {force_reply: true, input_field_placeholder: "0x…"};
 export const pasteBtn = (data: string): Btn => ({text: "📋 Paste a wallet address", callback_data: data});
-export const withdrawText = (c: Coin, to: string, from = "") =>
-  `📤 <b>Withdraw ${symOf(c)}</b>\n${from ? `From: <b>${from}</b>\n` : ""}To: <code>${to}</code>\nYou can send up to <b>${amount(n18(c.max, c.decimals))} ${symOf(c)}</b>.\n\nPick how much, or tap ✏️ Custom:`;
-export const WITHDRAW: Markup = {
-  inline_keyboard: [
-    [...[25, 50, 100].map((v) => ({text: v === 100 ? "100% (Max)" : `${v}%`, callback_data: `t:wa:${v}`}))],
-    [{text: "✏️ Custom", callback_data: "t:wx"}],
-    [STEP_BACK, {text: "Cancel", callback_data: "t:menu"}],
-  ],
-};
-export const confirmText = (c: Coin, a: bigint, to: string, from = "") => `📤 <b>Send ${exact(a, c.decimals)} ${symOf(c)}?</b>\n${from ? `From: <b>${from}</b>\n` : ""}${c.token ? `Token: <code>${c.token}</code>\n` : ""}To: <code>${to}</code>\n\nCheck the address. This can't be undone.`;
+const some = (c: Coin, v: bigint) => `${amount(n18(v, c.decimals))} ${c.symbol.slice(0, 16)}`;
+const sending = (c: Coin, from: string) => [`Send: ${symOf(c)}${c.token ? ` <code>${c.token}</code>` : ""}`, ...(from ? [`From: ${from} with ${esc(some(c, c.max))}`] : [])];
+export const howText = (c: Coin, from = "") =>
+  stepText(`📤 <b>Withdraw ${symOf(c)}</b>`, 2, 3, sending(c, from), "How much?", ...(from ? [] : [`You can send up to ${esc(some(c, c.max))}.`]), "👇 Tap a part, or ✏️ Custom for your own amount.");
+export const howButtons = (c: Coin): Markup => ({
+  inline_keyboard: [...[25, 50, 100].map((v) => [{text: `${v === 100 ? "Max" : `${v}%`} · ${some(c, (c.max * BigInt(v)) / 100n)}`, callback_data: `t:wa:${v}`}]), [{text: "✏️ Custom amount", callback_data: "t:wx"}], [BACK, {text: "Cancel", callback_data: "t:menu"}]],
+});
+export const whereText = (c: Coin, a: bigint, own: boolean, from = "") =>
+  stepText(`📤 <b>Withdraw ${symOf(c)}</b>`, 3, 3, [...sending(c, from), `Amount: ${esc(some(c, a))}`], "Where should it go?", `👇 Paste any wallet address (Core network)${own ? ", or pick one of your own wallets" : ""}.`, "", "After this I show you a summary. Nothing is sent before you say yes.");
+export const confirmText = (c: Coin, a: bigint, to: string, from = "") => `📤 <b>Send ${exact(a, c.decimals)} ${symOf(c)}?</b>\n${from ? `From: <b>${from}</b>\n` : ""}${c.token ? `Token: <code>${c.token}</code>\n` : ""}To: <code>${to}</code>\n\n👀 Check the address. This can't be undone.\n\n👇 Last step: tap <b>✅ Yes, send it</b>.`;
 export {short};

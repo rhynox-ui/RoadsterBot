@@ -178,11 +178,15 @@ test("withdraw asks for the address, the amount and a yes; bad addresses are ref
   try {
     await x.fund("100");
     await x.tap("t:wd");
+    assert.match(x.texts().at(-1)!, /Step 1 of 3[\s\S]*What do you want to send/);
     await x.tap("t:wc:core:1");
+    assert.match(x.texts().at(-1)!, /Step 2 of 3[\s\S]*How much/);
+    await x.say("40");
+    assert.match(x.texts().at(-1)!, /Step 3 of 3[\s\S]*Amount: 40 CORE[\s\S]*Where should it go/);
     for (const bad of ["hello", (await x.wallet())!, `0x${"0".repeat(40)}`, TOKEN]) await x.say(bad);
     assert.equal(x.s.sent.length, 0);
     await x.say(to);
-    await x.say("40");
+    assert.match(x.texts().at(-1)!, /Send 40 CORE\?[\s\S]*Last step/);
     assert.equal(x.s.sent.length, 0, "not before the yes");
     await x.yes();
     assert.equal(x.s.core.get(to), 40n * E18);
@@ -651,24 +655,25 @@ test("withdraw leaves the wallet it was asked for, also when another is picked m
     const [two] = await listed(x);
     await x.tap("t:wd");
     await x.tap("t:wc:core:1");
-    assert.match(x.texts().at(-1)!, /from Wallet 1/);
-    await x.tap("t:to:2");
+    assert.match(x.texts().at(-1)!, /From: Wallet 1/);
     await x.say("40");
+    await x.tap("t:to:2");
     assert.match(x.texts().at(-1)!, /From: <b>Wallet 1/);
     await x.yes();
     assert.equal(x.s.core.get(two), 40n * E18);
     await x.tap("t:wu:2");
     await x.tap("t:wd");
     await x.tap("t:wc:core:2");
-    await x.say(to);
-    await x.db.prepare("INSERT OR REPLACE INTO trade_active (user_id, n) VALUES (?, 1)").bind(String(USER)).run();
     await x.say("10");
+    await x.db.prepare("INSERT OR REPLACE INTO trade_active (user_id, n) VALUES (?, 1)").bind(String(USER)).run();
+    await x.say(to);
     await x.yes();
     assert.equal(x.s.sent.at(-1).from, two);
     assert.equal(x.s.core.get(to), 10n * E18);
     assert.equal(x.s.core.get(one), 60n * E18);
     // To itself: refused.
     await x.tap("t:wc:core:1");
+    await x.tap("t:wa:50");
     await x.tap("t:to:1");
     assert.match(x.texts().at(-1)!, /can't be sent to that address/);
   } finally {
@@ -835,11 +840,11 @@ test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact y
     assert.match(JSON.stringify(x.calls.at(-1)!.body.reply_markup), /ROADSTER · 98,010.*Cancel/);
     await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
     assert.match(x.texts().at(-1)!, /Withdraw ROADSTER/);
+    assert.match(x.texts().at(-1)!, /up to 98,010 ROADSTER/);
+    assert.deepEqual(x.calls.at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ["25% · 24,503 ROADSTER", "50% · 49,005 ROADSTER", "Max · 98,010 ROADSTER", "✏️ Custom amount", "⬅️ Back", "Cancel"]);
+    await x.tap("t:wa:25");
     for (const bad of ["hello", w, TOKEN]) await x.say(bad);
     await x.say(OUT);
-    assert.match(x.texts().at(-1)!, /up to <b>98,010 ROADSTER/);
-    assert.deepEqual(x.calls.at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ["25%", "50%", "100% (Max)", "✏️ Custom", "⬅️ Back", "Cancel"]);
-    await x.tap("t:wa:25");
     assert.match(x.texts().at(-1)!, /Send 24,502\.5 ROADSTER\?/);
     const sent = x.s.sent.length;
     assert.equal(x.s.tokens.get(OUT), undefined, "not before the yes");
@@ -851,7 +856,6 @@ test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact y
     assert.equal(x.s.core.get(w), 900n * E18, "no CORE left the wallet");
     // Custom, with a wrong number, too much, then a real one.
     await x.tap(`t:wc:${TOKEN.slice(2)}:1`);
-    await x.say(OUT);
     await x.tap("t:wx");
     assert.match(x.texts().at(-1)!, /Send how much <b>ROADSTER/);
     for (const bad of ["abc", "0", "-5", "101%", "5 CORE"]) await x.say(bad);
@@ -859,10 +863,12 @@ test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact y
     await x.say("99999999");
     assert.match(x.texts().at(-1)!, /up to 73,507\.5 ROADSTER/);
     await x.say("1,000.25 ROADSTER");
+    await x.say(OUT);
     assert.match(x.texts().at(-1)!, /Send 1,000\.25 ROADSTER\?/);
     // Changing your mind to 100% still works, and only the newest yes counts.
     const old = /t:wok:[0-9a-f]{8}/.exec(JSON.stringify(x.calls.at(-1)!.body))![0];
     await x.tap("t:wa:100");
+    await x.say(OUT);
     await x.tap(old);
     assert.equal(x.s.tokens.get(w), (had * 3n) / 4n, "an older yes sends nothing");
     assert.match(x.texts().at(-1)!, /too old/);
@@ -891,9 +897,9 @@ test("withdraw a token to your own other wallet, or one that isn't listed; posit
     await x.say(OUT);
     assert.match(x.texts().at(-1)!, /Tap what you want to send first/);
     await x.say(TOKEN);
-    assert.match(x.texts().at(-1)!, /Withdraw ROADSTER<\/b> from Wallet 1/);
-    await x.tap("t:to:2");
+    assert.match(x.texts().at(-1)!, /Withdraw ROADSTER<\/b>[\s\S]*From: Wallet 1/);
     await x.say("50%");
+    await x.tap("t:to:2");
     await x.yes();
     assert.equal(x.s.tokens.get(two), 250n * E18);
     await x.tap("t:wu:2");
@@ -923,8 +929,8 @@ test("withdraw a token: no CORE for the network fee, nothing held, or a token th
       await y.fund("5");
       y.s.tokens.set((await y.wallet())!, E18);
       await y.tap(`t:wc:${TOKEN.slice(2)}:1`);
-      await y.say(OUT);
       await y.tap("t:wa:100");
+      await y.say(OUT);
       await y.yes();
       assert.equal((await y.trades())[0].status, "failed");
       assert.ok(y.texts().some((t) => /Not sent<\/b>/.test(t) && !/slippage/.test(t)));

@@ -22,7 +22,7 @@ test("every page has Back, and it opens the page before", async () => {
     await x.say("/start");
     await x.tap("t:ft5");
     await x.tap("t:f+all");
-    for (const p of ["t:pos", "t:wal", "t:set", "t:ref", "t:help", "t:au", "t:f", "t:key", "t:buy", "t:wi", "t:wd", "t:wl:0:1", "t:fl:0", "t:fs", "t:fb", "t:fv", "t:fd", "t:fm1:0", "t:fn:core", "t:kx:a", "t:d", "t:da", "t:dw", "t:dq", "t:dl", "t:wc:core:1", "t:alerts", "t:auw", "t:auc"]) {
+    for (const p of ["t:pos", "t:wal", "t:set", "t:ref", "t:help", "t:au", "t:f", "t:key", "t:buy", "t:wi", "t:wd", "t:wl:0:1", "t:fl:0", "t:fs", "t:fb", "t:fv", "t:fd", "t:fu1", "t:fh1", "t:foc", "t:fm1:0", "t:fn:core", "t:kx:a", "t:d", "t:da", "t:dw", "t:dq", "t:dl", "t:wc:core:1", "t:alerts", "t:auw", "t:auc"]) {
       await x.tap("t:menu");
       const home = text(x);
       await x.tap(p);
@@ -47,10 +47,15 @@ test("Back walks the whole way, also after Refresh, and never in circles", async
     await x.tap("t:f");
     await x.tap("t:f");
     await x.tap("t:fs");
+    assert.match(text(x), /Step 1 of 4[\s\S]*Select wallets/);
+    await x.tap("t:foc");
+    assert.match(text(x), /Step 2 of 4[\s\S]*CORE or a token/);
     await x.tap("t:fn:core");
-    assert.match(text(x), /Withdraw CORE[\s\S]*Where to\?/);
+    assert.match(text(x), /Step 3 of 4[\s\S]*How much/);
     await back(x);
-    assert.match(text(x), /What do you want to send/);
+    assert.match(text(x), /Step 2 of 4/);
+    await back(x);
+    assert.match(text(x), /Step 1 of 4/);
     await back(x);
     assert.match(text(x), /My fleet/);
     await back(x);

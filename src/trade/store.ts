@@ -347,9 +347,9 @@ export type Pending =
   // w: the wallet the CORE leaves from. Missing = wallet 1 (asked before there were more).
   // token: what is sent. Missing = CORE. k: on the "Yes" button, so an older question can't send a newer one.
   | {t: "wtoken"; w?: number}
-  | {t: "to"; token?: string; w?: number}
-  | {t: "wamount"; to: string; token?: string; w?: number}
-  | {t: "wok"; to: string; amount: string; token?: string; w?: number; k?: string}
+  | {t: "to"; amt?: string; token?: string; w?: number}
+  | {t: "wamount"; token?: string; w?: number}
+  | {t: "wok"; to: string; amount: string; amt?: string; token?: string; w?: number; k?: string}
   // My fleet (fleet.ts). token "" = CORE.
   | {t: "fleetca"; side: "b" | "s"}
   | {t: "fleetamt" | "fleetslip" | "fleeteach"; state: string}
