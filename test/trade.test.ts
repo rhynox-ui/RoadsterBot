@@ -307,7 +307,7 @@ test("/start opens trading first; setup links behind /start still work; the menu
     assert.doesNotMatch(x.texts().at(-1)!, /Roadster Trade/);
     await tradeCron(x.d);
     const menu = x.calls.find((c) => c.method === "setMyCommands")!.body;
-    assert.deepEqual(menu.commands.slice(0, 5).map((c: any) => c.command), ["start", "trade", "positions", "wallet", "withdraw"]);
+    assert.deepEqual(menu.commands.slice(0, 6).map((c: any) => c.command), ["start", "trade", "positions", "wallet", "withdraw", "distribute"]);
     assert.equal(menu.scope.type, "all_private_chats");
     const status = () => x.db.prepare("SELECT value FROM meta WHERE key = 'trade:status'").first<{value: string}>().then((r) => r!.value);
     assert.equal(await status(), "on");
@@ -429,7 +429,7 @@ test("the rule table: every message has exactly one owner, whatever was open bef
   // Commands mean the same whatever question was open.
   const open = [{}, {step: "ca"}, {step: "minbuy"}, {step: "buttons"}, {step: "media"}, {pending: {t: "ca"}}, {pending: {t: "amount", state: ""}}, {pending: {t: "to"}}, {pending: {t: "wok", to: "", amount: ""}}];
   for (const o of open) {
-    for (const [t, want] of [["/start", "home"], [`/start b_${TOKEN}`, "token"], [`/start g${GROUP}`, "group"], ["/start v123", "group"], ["/trade", "trade"], [`/buy ${LINK}`, "token"], ["/trade $ROADSTER", "token"], ["/wallet", "wallet"], ["/positions", "positions"], ["/withdraw", "withdraw"], ["/help", "help"], ["/add", "group"], ["/settings", "group"], ["/leaderboard", "group"], ["/minbuy 50", "grouponly"], ["/raid x", "grouponly"], ["/ban", "grouponly"], ["/website", "unknown"]] as const) assert.equal(go(t, o), want, `${t} ${JSON.stringify(o)}`);
+    for (const [t, want] of [["/start", "home"], [`/start b_${TOKEN}`, "token"], [`/start g${GROUP}`, "group"], ["/start v123", "group"], ["/trade", "trade"], [`/buy ${LINK}`, "token"], ["/trade $ROADSTER", "token"], ["/wallet", "wallet"], ["/positions", "positions"], ["/withdraw", "withdraw"], ["/distribute", "distribute"], ["/help", "help"], ["/add", "group"], ["/settings", "group"], ["/leaderboard", "group"], ["/minbuy 50", "grouponly"], ["/raid x", "grouponly"], ["/ban", "grouponly"], ["/website", "unknown"]] as const) assert.equal(go(t, o), want, `${t} ${JSON.stringify(o)}`);
   }
   // No question open: tokens go to trading, the rest gets the hint.
   for (const [t, want] of [[TOKEN, "token"], [LINK, "token"], ["$ROADSTER", "token"], ["hello", "unknown"], ["", "unknown"], ["https://x.com/a/status/1", "unknown"]] as const) assert.equal(go(t), want, t);

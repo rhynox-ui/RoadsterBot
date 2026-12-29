@@ -66,7 +66,7 @@ interface Item {
 }
 
 /** The mother wallet unless the person picks another one for this order. */
-const MOTHER = 1;
+export const MOTHER = 1;
 const FLEET_BTN = {text: "🚗 My fleet", callback_data: "t:f"};
 const say = (d: Deps, u: TradeUser, text: string, rows: any[][] = [[ui.STEP_BACK, FLEET_BTN, ui.MENU_BTN]]) => d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: rows}});
 export const count = (n: number) => `${n} wallet${n === 1 ? "" : "s"}`;
@@ -425,7 +425,7 @@ async function shareNow(d: Deps, u: TradeUser, from: number, token: string) {
 }
 
 /** Distribute, 1: between which wallets, and from which one it comes. */
-async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
+export async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
   const x = await shareNow(d, u, from, "");
   if (!x) return;
   const {all, src} = x;

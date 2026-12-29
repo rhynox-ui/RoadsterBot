@@ -11,7 +11,7 @@ import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
-import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, askFrom, onFleetTap, onFleetTyped, openJob} from "./fleet";
+import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, askFrom, askShare, MOTHER, onFleetTap, onFleetTyped, openJob} from "./fleet";
 import {tokensOf} from "./found";
 import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} from "./auto";
 import {backTo, sendsNew, visit} from "./nav";
@@ -32,6 +32,7 @@ export const PRIVATE_COMMANDS = [
   {command: "positions", description: "Your tokens and profit"},
   {command: "wallet", description: "Your trading wallet"},
   {command: "withdraw", description: "Send CORE or tokens out"},
+  {command: "distribute", description: "Share CORE or tokens to your wallets"},
   {command: "fleet", description: "Many wallets at once"},
   {command: "autobuy", description: "Paste an address, bought at once"},
   {command: "referral", description: "Bring friends, earn 20% of the fee"},
@@ -275,6 +276,7 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     if (r.cmd === "positions") return positions(d, u);
     if (r.cmd === "wallet") return wallet(d, u);
     if (r.cmd === "withdraw") return askWithdraw(d, u);
+    if (r.cmd === "distribute") return askShare(d, u, MOTHER);
     if (r.cmd === "referral") return refer(d, u);
     if (r.cmd === "fleet") return fleetHome(d, u);
     if (r.cmd === "autobuy") return autoScreen(d, u);

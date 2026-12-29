@@ -17,7 +17,7 @@ export type Route =
 export type Ref = {address: string; pool?: boolean} | {ticker: string};
 
 /** Trading's own commands. */
-export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw", "referral", "fleet", "autobuy"]);
+export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw", "distribute", "referral", "fleet", "autobuy"]);
 /** Commands that open the group side, or belong to nobody in particular, also in private. */
 const SHARED = new Set(["add", "settings", "leaderboard"]);
 

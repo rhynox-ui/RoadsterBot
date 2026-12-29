@@ -289,6 +289,24 @@ test("/withdraw: with one wallet it asks what to send; with more it starts with 
   }
 });
 
+test("/distribute, from the menu: step 1 with the wallets; with one wallet it offers to make more", async () => {
+  const x = setup();
+  try {
+    await x.fund("30");
+    await x.say("/distribute");
+    assert.match(done(x), /only one wallet[\s\S]*Make more/);
+    assert.match(buttons(x), /Make it 20/);
+    await fleet(x, 3, "30");
+    for (const typed of ["/distribute", "/Distribute"]) {
+      await x.say(typed);
+      assert.match(done(x), /Distribute<\/b> · Step 1 of 3[\s\S]*Select wallets[\s\S]*mother wallet: <b>Wallet 1/);
+    }
+    assert.equal(x.s.sent.length, 0);
+  } finally {
+    x.web.restore();
+  }
+});
+
 test("cut off in the middle: the every-minute job finishes the rest, nothing twice, and nothing else starts meanwhile", async () => {
   const x = setup({hold: true});
   try {

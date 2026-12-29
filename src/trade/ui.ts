@@ -201,7 +201,7 @@ export const HELP = [
   "",
   "📤 Withdraw sends your CORE or any token to any wallet, from one wallet or from many at once.",
   "👛 Wallet → ➕ New wallet: have up to 20 wallets, and tap one to trade with it.",
-  "🚗 My fleet (/fleet): tick many wallets, then buy, sell or withdraw with all of them at once. Distribute shares CORE or a token from one wallet to the others: tick them, tap 25%, 50%, Max or your own amount, then confirm.",
+  "🚗 My fleet (/fleet): tick many wallets, then buy, sell or withdraw with all of them at once. Distribute (/distribute) shares CORE or a token from one wallet to the others: tick them, tap 25%, 50%, Max or your own amount, then confirm.",
   "⚡ Auto buy (/autobuy): off until you turn it on. Then a pasted token address is bought at once, with the setup you prepared.",
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
