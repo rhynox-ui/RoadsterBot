@@ -301,10 +301,11 @@ async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
     "",
     "Send how much CORE <b>each</b> wallet gets, like <b>9</b>.",
     "For different amounts: <code>2=20 3=15 4-8=10</code>",
+    ...(to.length ? ["", `Or tap a part of ${ui.walletName(src.n)}, split equally between them:`] : []),
   ].join("\n");
   await show(d, u.user_id, on, text, {
     inline_keyboard: [
-      ...(to.length ? [[{text: "⚖️ Share all of it equally", callback_data: "t:fe"}]] : []),
+      ...(to.length ? [[25, 50, 100].map((v) => ({text: `⚖️ ${v}% equal`, callback_data: `t:fe${v}`}))] : []),
       ...(all.length > 1 ? [[{text: "◀️", callback_data: `t:fd${src.n > 1 ? src.n - 1 : all.length}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}`}, {text: "▶️", callback_data: `t:fd${src.n < all.length ? src.n + 1 : 1}`}]] : []),
       [FLEET_BTN, ui.MENU_BTN],
     ],
@@ -651,13 +652,14 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
   }
   const cut = /^a(25|50|100)$/.exec(f);
   if (cut) return p?.t === "fleetsend" ? sendPlan(d, u, p, sel.map((w) => ({n: w.n, amt: `${cut[1]}%`}))) : old();
-  if (f === "e") {
+  const even = /^e(25|50|100)?$/.exec(f); // without a number: a button from before there were parts
+  if (even) {
     if (p?.t !== "fleetshare") return old();
     const src = await getUser(d.db, id, p.from);
     const to = sel.filter((w) => w.n !== p.from);
     if (!src || !to.length) return old();
     // Down to six digits, so the parts never add up to more than there is.
-    const each = ((await shareable(d, src, to.length)) / BigInt(to.length) / 10n ** 12n) * 10n ** 12n;
+    const each = (((await shareable(d, src, to.length)) * BigInt(even[1] ?? 100)) / 100n / BigInt(to.length) / 10n ** 12n) * 10n ** 12n;
     if (each <= 0n) return say(d, u, `${ui.walletName(p.from)} has no CORE to share. Send CORE to it first.`);
     return sharePlan(d, u, p.from, to.map((w) => ({n: w.n, amt: formatUnits(each, 18)})));
   }

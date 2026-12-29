@@ -194,7 +194,16 @@ test("distribute: from the mother wallet to the ticked ones, a number, different
     assert.match(done(x), /Mother wallet: <b>Wallet 1</);
     await x.tap("t:fd2");
     assert.match(done(x), /Mother wallet: <b>Wallet 2</);
-    await x.tap("t:fe");
+    const mine = x.s.core.get(ws[1])!;
+    await x.tap("t:fe50");
+    assert.match(done(x), /Together: <b>14\.\d+ CORE/);
+    await x.tap("t:fd2");
+    assert.match(buttons(x), /25% equal.*50% equal.*100% equal/);
+    await x.tap("t:fe25");
+    assert.match(done(x), /Together: <b>7\.\d+ CORE/);
+    assert.equal(x.s.core.get(ws[1]), mine);
+    await x.tap("t:fd2");
+    await x.tap("t:fe100");
     await go(x);
     assert.ok(x.s.core.get(ws[1])! < E18 && x.s.core.get(ws[0])! > 119n * E18 && x.s.core.get(ws[7])! > 13n * E18);
   } finally {
