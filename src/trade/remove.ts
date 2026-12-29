@@ -1,5 +1,5 @@
-// Deleting wallets: one, the ticked ones, or the whole fleet. Three rules keep coins safe: a wallet with coins in it is
-// left alone, nothing is deleted while an order runs, and a deleted wallet can be brought back for 30 days.
+// Deleting wallets: one, the ticked ones, or the whole fleet. Three rules keep coins safe: a wallet with coins in it goes
+// only after a warning of its own, nothing is deleted while an order runs, and a deleted wallet can be brought back for 30 days.
 // There is always a wallet 1: it is the mother wallet and receives what people earn by referring. When it is deleted, a new
 // empty one takes its place in the same step.
 import {parseAbi, type Address} from "viem";
@@ -67,46 +67,61 @@ async function pick(d: Deps, u: TradeUser, on: any) {
     more.length > 1 ? "Tap one wallet, or delete the whole fleet. I ask again before anything is deleted." : "Tap the wallet to delete. I ask again before anything is deleted.",
     "",
     "• If you delete Wallet 1, you get a new, empty Wallet 1 in its place. Your referral link stays the same, and your earnings go to the new wallet.",
-    "• A wallet with coins in it is not deleted. Withdraw first.",
+    "• Coins in it? I show you what is inside and warn you first. Then it is your choice.",
+    "• Somebody else has your key? Tap 🆕 New Wallet 1 now. It works with coins in it too.",
     `• You can bring a deleted wallet back for ${KEEP_DAYS} days.`,
   ].join("\n");
   await show(d, u.user_id, on, text, {
     inline_keyboard: [
       ...ui.grid(ws.map((w) => ({text: `🗑 ${w.n}`, callback_data: `t:dn:${w.n}`})), 5),
       ...(more.length > 1 ? [[{text: `🗑 The whole fleet (${ranges(more.map((w) => w.n))})`, callback_data: "t:da"}], [{text: "🗑 Everything, Wallet 1 too: start fresh", callback_data: "t:dw"}]] : []),
+      [{text: "🆕 New Wallet 1 now (key not safe?)", callback_data: "t:dq"}],
       ...(gone.length ? [[{text: `♻️ Bring back a deleted wallet (${gone.length})`, callback_data: "t:dl"}]] : []),
       [ui.BACK, ui.MENU_BTN],
     ],
   });
 }
 
-/** The question before deleting: what goes, what stays and why. */
-async function ask(d: Deps, u: TradeUser, ws: Wallet[], on: any) {
-  const {full, free, core, held} = await look(d, u, ws);
+/** The question before deleting: what goes, what stays and why. `force`: also wallets with coins in them, after a warning. */
+async function ask(d: Deps, u: TradeUser, ws: Wallet[], on: any, force = false) {
+  const {full, free: empty, core, held} = await look(d, u, ws);
+  const go = force ? ws : empty;
+  const it = (n: number, one: string, more: string) => (n === 1 ? one : more);
   const what = (w: Wallet) => [...(core.get(w.n)! > DUST ? [ui.core(core.get(w.n)!)] : []), ...(held.has(w.n) ? ["tokens"] : [])].join(" + ");
   // Tokens sent in from outside, which nothing above knows. They don't stop anything: many are worthless gifts.
-  const other: Held[] = free.length ? (await tokensOf(d, u, free.map((w) => w.address)).catch(() => ({held: []}))).held : [];
-  const left = free.reduce((a, w) => a + core.get(w.n)!, 0n);
+  const other: Held[] = go.length ? (await tokensOf(d, u, go.map((w) => w.address)).catch(() => ({held: []}))).held : [];
+  const left = empty.reduce((a, w) => a + core.get(w.n)!, 0n);
   const k = crypto.randomUUID().slice(0, 8);
-  if (free.length) await d.db.prepare("INSERT OR REPLACE INTO meta (key, value, ts) VALUES (?, ?, ?)").bind(`walletdel:${u.user_id}`, JSON.stringify({k, ws: free}), d.now ?? Date.now()).run();
+  await d.db.prepare("INSERT OR REPLACE INTO meta (key, value, ts) VALUES (?, ?, ?)").bind(`walletdel:${u.user_id}`, JSON.stringify({k, ws: go, all: ws, force}), d.now ?? Date.now()).run();
+  const coins = force && full.length > 0;
   const text = [
-    free.length ? `🗑 <b>Delete ${count(free.length)}?</b>` : "🗑 <b>Nothing to delete yet</b>",
-    ...free.map((w) => `• <b>${w.n}</b> · <code>${w.address}</code>`),
-    ...(left > 0n ? ["", `They still hold ${ui.core(left)} together, too little to send. It stays on the chain.`] : []),
-    ...(other.length ? ["", `⚠️ <b>Also in ${free.length === 1 ? "it" : "them"}:</b> ${other.slice(0, 10).map((h) => `${amount(ui.n18(h.n, h.decimals))} ${esc(h.symbol.slice(0, 16))}`).join(", ")}${other.length > 10 ? ` and ${other.length - 10} more` : ""}. Want to keep these? Withdraw them first.`] : []),
-    ...(free.some((w) => w.n === 1) ? ["", "Wallet 1 is replaced by a <b>new, empty Wallet 1</b> with another address. Your referral link and the people you brought stay, and your earnings go to the new wallet. If you gave the old address to anyone, give them the new one."] : []),
-    ...(full.length ? ["", `⚠️ <b>Not deleted, there are coins in ${full.length === 1 ? "it" : "them"}:</b>`, ...full.map((w) => `• <b>${w.n}</b>: ${what(w)}`), "Withdraw or sell first, then try again."] : []),
-    ...(free.length
-      ? ["", `⚠️ Save the keys first if you may ever need ${free.length === 1 ? "this wallet" : "these wallets"} again. I can bring ${free.length === 1 ? "it" : "them"} back for ${KEEP_DAYS} days. After that the key is gone for good.`, "Sent a token there that you don't see here? Withdraw it first."]
+    go.length ? `🗑 <b>Delete ${count(go.length)}${coins ? it(full.length, " with coins in it", ", some with coins in them") : ""}?</b>` : `⚠️ <b>There are coins in ${it(full.length, "this wallet", "these wallets")}</b>`,
+    ...go.map((w) => `• <b>${w.n}</b> · <code>${w.address}</code>${coins && what(w) ? `\n   💰 ${what(w)}` : ""}`),
+    ...(!force && left > 0n ? ["", `They still hold ${ui.core(left)} together, too little to send. It stays on the chain.`] : []),
+    ...(other.length ? ["", `⚠️ <b>Tokens in ${it(go.length, "it", "them")}:</b> ${other.slice(0, 10).map((h) => `${amount(ui.n18(h.n, h.decimals))} ${esc(h.symbol.slice(0, 16))}`).join(", ")}${other.length > 10 ? ` and ${other.length - 10} more` : ""}. Want to keep these? Withdraw them first.`] : []),
+    ...(coins ? ["", `🚨 <b>You lose the coins too.</b> After ${KEEP_DAYS} days nobody can get them back, also not the Roadster team. Only a key you exported yourself still opens the wallet.`] : []),
+    ...(go.some((w) => w.n === 1) ? ["", "Wallet 1 is replaced by a <b>new, empty Wallet 1</b> with another address. Your referral link and the people you brought stay, and your earnings go to the new wallet. If you gave the old address to anyone, give them the new one."] : []),
+    ...(!force && full.length ? ["", ...(go.length ? [`⚠️ <b>Not deleted, there are coins in ${it(full.length, "it", "them")}:</b>`] : []), ...full.map((w) => `• <b>${w.n}</b>: ${what(w)}`), "Withdraw or sell first. Or delete with the coins: that is your choice."] : []),
+    ...(go.length
+      ? ["", `⚠️ Save the keys first if you may ever need ${it(go.length, "this wallet", "these wallets")} again. I can bring ${it(go.length, "it", "them")} back for ${KEEP_DAYS} days. After that the key is gone for good.`, "Sent a token there that you don't see here? Withdraw it first."]
       : []),
   ].join("\n");
   await show(d, u.user_id, on, text, {
     inline_keyboard: [
-      ...(free.length ? [[{text: `🗑 Yes, delete ${count(free.length)}`, callback_data: `t:dk:${k}`}], [{text: "🔑 Export keys first", callback_data: "t:kx:a"}]] : []),
-      ...(full.length ? [[{text: "🚗 My fleet: withdraw or sell", callback_data: "t:f"}]] : []),
+      ...(go.length ? [[{text: `🗑 Yes, delete ${count(go.length)}${coins ? " and the coins" : ""}`, callback_data: `t:dk:${k}`}], [{text: "🔑 Export keys first", callback_data: "t:kx:a"}]] : []),
+      ...(!force && full.length ? [[{text: ws.length === 1 ? "🗑 Delete it with the coins" : `🗑 Delete all ${ws.length}, with the coins`, callback_data: `t:dh:${k}`}]] : []),
+      ...(full.some((w) => w.n === 1) ? [[{text: "🆕 New Wallet 1 now, keep the old one", callback_data: "t:dq"}]] : []),
+      ...(full.length ? [[{text: "📤 Withdraw first", callback_data: ws.length === 1 ? `t:wl:0:${ws[0].n}` : "t:f"}]] : []),
       [ui.BACK, {text: "Cancel", callback_data: "t:wal"}],
     ],
   });
+}
+
+/** "Delete with the coins": the same wallets again, now with the warning. */
+async function askForce(d: Deps, u: TradeUser, k: string, on: any) {
+  const row = await d.db.prepare("SELECT value, ts FROM meta WHERE key = ? AND json_extract(value, '$.k') = ?").bind(`walletdel:${u.user_id}`, k).first<{value: string; ts: number}>();
+  if (!row || (d.now ?? Date.now()) - row.ts > ASK_MS) return d.tg.send(u.user_id, "That is too old. Start again from 👛 Wallet.", {reply_markup: ui.backOnly});
+  return ask(d, u, (JSON.parse(row.value) as {all: Wallet[]}).all, on, true);
 }
 
 const BUSY = "⏳ An order is still going through, so nothing was changed. Try again in a moment.";
@@ -130,23 +145,90 @@ const GONE_FROM = {
   more: "INSERT INTO trade_gone (user_id, n, address, enc, created_at, deleted_at) SELECT user_id, n, address, enc, created_at, ?4 FROM trade_wallets WHERE user_id = ?1 AND n = ?2 AND address = ?3",
 };
 
+/** Auto buy with only these wallets left, and no question still waiting that may name another one. */
+async function autoWith(d: Deps, u: TradeUser, stay: number[]) {
+  const auto = await d.db.prepare("SELECT active, own, wallets FROM auto_buy WHERE user_id = ?").bind(u.user_id).first<{active: number; own: string; wallets: number}>();
+  const own = auto?.own ? (JSON.parse(auto.own) as {n: number}[]).filter((i) => stay.includes(i.n)) : [];
+  const bits = (auto?.wallets ?? 0) & stay.reduce((a, n) => a | (1 << (n - 1)), 0);
+  const on = auto?.active && (auto.own ? own.length : bits) ? 1 : 0;
+  return {
+    stopped: !!auto?.active && !on,
+    save: [
+      d.db.prepare("UPDATE auto_buy SET active = ?, own = ?, wallets = ? WHERE user_id = ?").bind(on, own.length ? JSON.stringify(own) : "", bits, u.user_id),
+      d.db.prepare("DELETE FROM meta WHERE key IN (?, ?)").bind(`tp:${u.user_id}`, `fleetgo:${u.user_id}`),
+    ],
+  };
+}
+
+/**
+ * "New Wallet 1 now": for a key that somebody else may have. Works with coins in it, so nobody can keep a person on a
+ * wallet by sending coins there. The old one moves to a free number, where its coins can be taken out.
+ */
+async function askNew(d: Deps, u: TradeUser, on: any) {
+  await visit(d.db, u.user_id, "t:dq");
+  const ws = await walletsOf(d.db, u.user_id);
+  const to = nextNumbers(ws.map((w) => w.n), 1)[0];
+  if (!to) return show(d, u.user_id, on, `🆕 <b>New Wallet 1</b>\nYou have ${MAX_WALLETS} wallets, the most there can be. Delete an empty one first, then tap this again.`, {inline_keyboard: [[{text: "🗑 Delete wallet", callback_data: "t:d"}], [ui.BACK, ui.MENU_BTN]]});
+  const k = crypto.randomUUID().slice(0, 8);
+  await d.db.prepare("INSERT OR REPLACE INTO meta (key, value, ts) VALUES (?, ?, ?)").bind(`walletnew:${u.user_id}`, JSON.stringify({k, address: ws[0].address}), d.now ?? Date.now()).run();
+  const text = [
+    "🆕 <b>Get a new Wallet 1?</b>",
+    "Use this if somebody else may have your key, or if you want to start fresh.",
+    "",
+    "• You get a new Wallet 1 with a new key.",
+    "• Your referral link and the people you brought stay. Your earnings go to the new wallet.",
+    `• The old one becomes <b>Wallet ${to}</b>, with everything in it: <code>${ws[0].address}</code>`,
+    "",
+    "⚠️ If somebody has the old key, they can take its coins at any time. Move them out right after this.",
+  ].join("\n");
+  await show(d, u.user_id, on, text, {inline_keyboard: [[{text: "🆕 Yes, new Wallet 1", callback_data: `t:dj:${k}`}], [ui.BACK, {text: "Cancel", callback_data: "t:wal"}]]});
+}
+
+async function makeNew(d: Deps, u: TradeUser, k: string) {
+  const now = d.now ?? Date.now();
+  const row = await d.db.prepare("DELETE FROM meta WHERE key = ? AND json_extract(value, '$.k') = ? RETURNING value, ts").bind(`walletnew:${u.user_id}`, k).first<{value: string; ts: number}>();
+  const ws = await walletsOf(d.db, u.user_id);
+  const old = ws[0];
+  const to = nextNumbers(ws.map((w) => w.n), 1)[0];
+  if (!row || now - row.ts > ASK_MS || !to || (JSON.parse(row.value) as {address: string}).address !== old.address) return d.tg.send(u.user_id, "That is too old. Start again from 👛 Wallet.", {reply_markup: ui.backOnly});
+  const next = await freshWallet(d.db, d.env);
+  const auto = await autoWith(d, u, ws.map((w) => w.n).filter((n) => n > 1));
+  await d.db.batch([
+    d.db.prepare("INSERT INTO trade_wallets (user_id, n, address, enc, created_at) SELECT user_id, ?2, address, enc, created_at FROM trade_users WHERE user_id = ?1 AND address = ?3").bind(u.user_id, to, old.address),
+    d.db.prepare("UPDATE trade_users SET address = ?, enc = ? WHERE user_id = ? AND address = ?").bind(next.address, next.enc, u.user_id, old.address),
+    d.db.prepare("UPDATE trades SET w = ? WHERE user_id = ? AND w = 1").bind(to, u.user_id),
+    d.db.prepare("DELETE FROM fleet_sel WHERE user_id = ? AND n = 1").bind(u.user_id),
+    d.db.prepare("DELETE FROM trade_active WHERE user_id = ? AND n = 1").bind(u.user_id),
+    ...auto.save,
+  ]);
+  await visit(d.db, u.user_id, "t:wal");
+  const text = [
+    "🆕 <b>Your new Wallet 1</b>",
+    `<code>${next.address}</code>`,
+    "It is empty. Export its key and save it: 👛 Wallet → 🔑 Export key.",
+    "",
+    `The old one is <b>Wallet ${to}</b> now. Move what is in it with the buttons here. When it is empty you can delete it.`,
+    ...(auto.stopped ? ["", "⚡ Auto buy is off now: it used the old wallet."] : []),
+  ].join("\n");
+  // Tokens first: sending them needs a little CORE.
+  return d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: [[{text: `🪙 1. Move the tokens of Wallet ${to}`, callback_data: `t:wl:0:${to}`}], [{text: "💸 2. Move its CORE", callback_data: `t:wc:core:${to}`}], [{text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN]]}});
+}
+
 async function remove(d: Deps, u: TradeUser, k: string) {
   const now = d.now ?? Date.now();
   // Taken away as it is read, so one "Yes" works once.
   const row = await d.db.prepare("DELETE FROM meta WHERE key = ? AND json_extract(value, '$.k') = ? RETURNING value, ts").bind(`walletdel:${u.user_id}`, k).first<{value: string; ts: number}>();
   if (!row || now - row.ts > ASK_MS) return d.tg.send(u.user_id, "That is too old. Start again from 👛 Wallet.", {reply_markup: ui.backOnly});
-  const asked = (JSON.parse(row.value) as {ws: Wallet[]}).ws;
+  const {ws: asked, force} = JSON.parse(row.value) as {ws: Wallet[]; force: boolean};
   const have = await walletsOf(d.db, u.user_id);
   const ws = asked.filter((a) => have.some((w) => w.n === a.n && w.address === a.address));
-  // Coins may have come in since the question.
-  const {full, free} = await look(d, u, ws);
+  if (!ws.length) return d.tg.send(u.user_id, "I can't find that wallet. Open 👛 Wallet.", {reply_markup: ui.backOnly});
+  // Coins may have come in since the question. With "and the coins" that was their choice.
+  const {full, free} = force ? {full: [], free: ws} : await look(d, u, ws);
   if (!free.length) return ask(d, u, ws, undefined);
   const stay = have.filter((w) => !free.some((f) => f.n === w.n)).map((w) => w.n);
   const next = free.some((w) => w.n === 1) ? await freshWallet(d.db, d.env) : null;
-  const auto = await d.db.prepare("SELECT active, own, wallets FROM auto_buy WHERE user_id = ?").bind(u.user_id).first<{active: number; own: string; wallets: number}>();
-  const own = auto?.own ? (JSON.parse(auto.own) as {n: number}[]).filter((i) => stay.includes(i.n)) : [];
-  const bits = (auto?.wallets ?? 0) & stay.reduce((a, n) => a | (1 << (n - 1)), 0);
-  const autoOn = auto?.active && (auto.own ? own.length : bits) ? 1 : 0;
+  const auto = await autoWith(d, u, stay);
   // All or nothing. A new wallet may get an old number, so nothing of the old one may stay under it.
   await d.db.batch([
     ...free.flatMap((w) => [
@@ -158,9 +240,7 @@ async function remove(d: Deps, u: TradeUser, k: string) {
       d.db.prepare("DELETE FROM fleet_sel WHERE user_id = ? AND n = ?").bind(u.user_id, w.n),
       d.db.prepare("DELETE FROM trade_active WHERE user_id = ? AND n = ?").bind(u.user_id, w.n),
     ]),
-    d.db.prepare("UPDATE auto_buy SET active = ?, own = ?, wallets = ? WHERE user_id = ?").bind(autoOn, own.length ? JSON.stringify(own) : "", bits, u.user_id),
-    // Questions and orders that were waiting for a "Yes" may name a wallet that is gone.
-    d.db.prepare("DELETE FROM meta WHERE key IN (?, ?)").bind(`tp:${u.user_id}`, `fleetgo:${u.user_id}`),
+    ...auto.save,
   ]);
   await visit(d.db, u.user_id, "t:wal");
   const text = [
@@ -168,7 +248,7 @@ async function remove(d: Deps, u: TradeUser, k: string) {
     ...(next ? ["", "🆕 <b>Your new Wallet 1</b>", `<code>${next.address}</code>`, "It is empty. Export its key and save it: 👛 Wallet → 🔑 Export key."] : []),
     ...(full.length ? [`⚠️ Not deleted, coins came in: ${ranges(full.map((w) => w.n))}.`] : []),
     ...(free.some((w) => w.n === u.n) ? ["", next ? "You trade with the <b>new Wallet 1</b> now." : "You trade with <b>Wallet 1</b> now."] : []),
-    ...(auto?.active && !autoOn ? ["⚡ Auto buy is off now: it had no wallet left."] : []),
+    ...(auto.stopped ? ["⚡ Auto buy is off now: it had no wallet left."] : []),
     "",
     `Changed your mind? You can bring ${free.length === 1 ? "it" : "them"} back for ${KEEP_DAYS} days: 👛 Wallet → 🗑 Delete wallet. Don't send coins to a deleted wallet.`,
   ].join("\n");
@@ -233,7 +313,7 @@ async function bringBack(d: Deps, u: TradeUser, which: (g: Gone) => boolean) {
   return d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, {text: "🚗 My fleet", callback_data: "t:f"}, ui.MENU_BTN]]}});
 }
 
-export const isRemoveTap = (data: string) => /^t:d(?:[aswl]?|n:\d{1,2}|k:[0-9a-f]{8}|r:\d{1,12}|z:\d{1,15})$/.test(data);
+export const isRemoveTap = (data: string) => /^t:d(?:[aswlq]?|n:\d{1,2}|[kjh]:[0-9a-f]{8}|r:\d{1,12}|z:\d{1,15})$/.test(data);
 
 /** Buttons "t:d…". */
 export async function onRemoveTap(d: Deps, u: TradeUser, data: string, on: any, answer: (text?: string) => Promise<unknown>): Promise<unknown> {
@@ -250,7 +330,10 @@ export async function onRemoveTap(d: Deps, u: TradeUser, data: string, on: any, 
   await answer();
   if (f === "") return pick(d, u, on);
   if (f === "l") return list(d, u, on);
+  if (f === "q") return askNew(d, u, on);
   const [op, v] = f.split(":");
+  if (op === "h") return askForce(d, u, v, on);
+  if (op === "j") return quiet(d, u, () => makeNew(d, u, v));
   if (op === "k") return quiet(d, u, async () => remove(d, (await getUser(d.db, u.user_id, u.n)) ?? u, v));
   return quiet(d, u, () => bringBack(d, u, op === "r" ? (g) => g.id === Number(v) : (g) => g.deleted_at === Number(v)));
 }

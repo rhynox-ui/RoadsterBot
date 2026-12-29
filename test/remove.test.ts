@@ -179,7 +179,8 @@ test("wallet 1: replaced by a new empty one that keeps the referrals; Undo puts 
     x.s.core.set(w, parseEther("50"));
     await x.tap(pack("g", st("b", "10")));
     await x.tap("t:dn:1");
-    assert.match(last(x), /Nothing to delete yet[\s\S]*<b>1<\/b>: .*CORE \+ tokens/, "coins in it: it stays");
+    assert.match(last(x), /There are coins in this wallet[\s\S]*<b>1<\/b>: .*CORE \+ tokens/, "coins in it: a warning first");
+    assert.ok(!/t:dk:/.test(buttons(x)));
     x.s.core.set(w, 0n);
     x.s.tokens.set(w, 0n);
     // A token from outside is named, so nobody loses it by surprise.
@@ -189,7 +190,7 @@ test("wallet 1: replaced by a new empty one that keeps the referrals; Undo puts 
     await x.tap("t:wal");
     await x.tap("t:d");
     await x.tap("t:dn:1");
-    assert.match(last(x), /Delete 1 wallet\?[\s\S]*Also in it:<\/b> 5 HOM[\s\S]*new, empty Wallet 1/);
+    assert.match(last(x), /Delete 1 wallet\?[\s\S]*Tokens in it:<\/b> 5 HOM[\s\S]*new, empty Wallet 1/);
     await yes(x);
     assert.match(last(x), /still going through/, "earnings are on their way to it");
     await x.db.prepare("DELETE FROM trades WHERE req = 'r'").run();
@@ -249,6 +250,88 @@ test("everything at once; the old wallet 1 comes back beside a new one that is i
     assert.equal(all.length, 20);
     const gone = (await x.db.prepare("SELECT address FROM trade_gone").all<{address: string}>()).results!.map((r) => r.address);
     for (const w of before) assert.ok(all.some((a) => a.address === w.address) || gone.includes(w.address), "no key is lost");
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("key not safe: a new wallet 1 at once, with coins in the old one, which stays reachable under another number", async () => {
+  const x = await make(3);
+  try {
+    const [old, two, three] = await ws(x);
+    const w = old.address.toLowerCase();
+    const key = walletKey(x.d.env, (await getUser(x.db, USER, 1))!);
+    x.s.core.set(w, parseEther("50"));
+    await x.tap(pack("g", st("b", "10")));
+    await x.tap("t:f+all");
+    await x.tap("t:au");
+    await x.db.prepare("UPDATE auto_buy SET active = 1, own = '', wallets = 1").run();
+    await x.tap("t:dn:1");
+    assert.match(last(x), /There are coins in this wallet/);
+    assert.match(buttons(x), /t:dq/, "the way out is offered here");
+    await x.tap("t:dq");
+    assert.match(last(x), /becomes <b>Wallet 4/);
+    const k = btn(x, /t:dj:[0-9a-f]{8}/)!;
+    await x.tap(k, {from: {id: 99}});
+    assert.equal((await ws(x))[0].address, old.address);
+    await Promise.all([x.tap(k), x.tap(k)]);
+    const all = await ws(x);
+    assert.deepEqual(all.slice(1).map((w) => ({...w})), [{...two}, {...three}, {n: 4, address: old.address}]);
+    assert.notEqual(all[0].address, old.address);
+    assert.equal(privateKeyToAccount(walletKey(x.d.env, (await getUser(x.db, USER, 1))!)).address, all[0].address);
+    assert.equal(walletKey(x.d.env, (await getUser(x.db, USER, 4))!), key);
+    assert.equal((await getUser(x.db, USER))!.address, all[0].address, "trades with the new one");
+    assert.deepEqual((await x.trades())!.map((t) => t.w), [4], "its history goes with it");
+    assert.equal((await x.db.prepare("SELECT active FROM auto_buy").first<{active: number}>())!.active, 0, "auto buy doesn't use the old one");
+    assert.ok(!(await x.db.prepare("SELECT n FROM fleet_sel").all<{n: number}>()).results!.some((r) => r.n === 1));
+    // The coins come out with the buttons under the message.
+    await x.tap("t:wc:core:4");
+    await x.tap("t:to:1");
+    await x.tap("t:wa:100");
+    await x.yes();
+    assert.ok(x.s.core.get(all[0].address.toLowerCase())! > parseEther("39"));
+    // Twenty wallets: says what to do.
+    await x.tap("t:ft20");
+    await x.tap("t:dq");
+    assert.match(last(x), /Delete an empty one first/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("their choice: a wallet with coins goes after its own warning, once, and can still come back", async () => {
+  const x = await make(3);
+  try {
+    const before = await ws(x);
+    const [one, two] = before.map((w) => w.address.toLowerCase());
+    x.s.core.set(one, parseEther("7"));
+    x.s.core.set(two, parseEther("5"));
+    // One wallet: what is in it, then the warning, then yes.
+    await x.tap("t:dn:2");
+    await x.tap(btn(x, /t:dh:[0-9a-f]{8}/)!);
+    assert.match(last(x), /Delete 1 wallet with coins in it\?[\s\S]*5 CORE[\s\S]*You lose the coins too/);
+    assert.match(buttons(x), /Yes, delete 1 wallet and the coins/);
+    assert.deepEqual(await ns(x), [1, 2, 3], "not before the yes");
+    const k = btn(x, /t:dk:[0-9a-f]{8}/)!;
+    await Promise.all([x.tap(k), x.tap(k)]);
+    assert.deepEqual(await ns(x), [1, 3]);
+    assert.equal(x.s.core.get(two), parseEther("5"), "nothing was sent anywhere");
+    const z = () => [...JSON.stringify(x.calls.map((c) => c.body.reply_markup)).matchAll(/t:dz:\d+/g)].at(-1)![0];
+    await x.tap(z());
+    assert.deepEqual(await ws(x), before);
+    // The plain yes still leaves the ones with coins, everything goes only with the other button.
+    await x.tap("t:dw");
+    assert.match(last(x), /Delete 1 wallet\?[\s\S]*Not deleted, there are coins in them/);
+    await x.tap(btn(x, /t:dh:[0-9a-f]{8}/)!);
+    assert.match(last(x), /Delete 3 wallets, some with coins in them\?/);
+    await yes(x);
+    assert.deepEqual(await ns(x), [1]);
+    assert.notEqual((await ws(x))[0].address.toLowerCase(), one);
+    await x.tap(z());
+    assert.deepEqual(await ws(x), before, "all back, with wallet 1 in its place");
+    // An old button does nothing.
+    await x.tap(k);
+    assert.match(last(x), /too old/);
   } finally {
     x.web.restore();
   }

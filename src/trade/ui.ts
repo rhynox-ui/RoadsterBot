@@ -206,7 +206,7 @@ export const HELP = [
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key, or puts the keys of many wallets in one locked file. Save it, and never share it.",
-  "🗑 Delete wallet removes one wallet or your whole fleet. You can undo it for 30 days. If you delete Wallet 1, you get a new one in its place.",
+  "🗑 Delete wallet removes one wallet or your whole fleet. You can undo it for 30 days. If you delete Wallet 1, you get a new one in its place. Key not safe any more? 🆕 New Wallet 1 now gives you a new wallet at once, also with coins in the old one.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
 ].join("\n");
