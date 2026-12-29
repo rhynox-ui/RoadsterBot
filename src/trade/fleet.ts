@@ -166,7 +166,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
       [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
       ...(more.length ? [more.map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))] : []),
       [{text: "⚡ Auto buy", callback_data: "t:au"}, {text: "🔑 Export keys", callback_data: "t:kx:s"}],
-      [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}],
+      [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}, ...(all.length > 1 ? [{text: "🗑 Delete", callback_data: s.size ? "t:ds" : "t:d"}] : [])],
       [ui.BACK, ui.MENU_BTN],
     ],
   });
@@ -310,10 +310,12 @@ async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
     "For different amounts: <code>2=20 3=15 4-8=10</code>",
     ...(to.length ? ["", `Or tap a part of ${ui.walletName(src.n)}, split equally between them:`] : []),
   ].join("\n");
+  const at = all.findIndex((w) => w.n === src.n);
+  const [prev, next] = [all.at(at - 1)!.n, all[(at + 1) % all.length].n];
   await show(d, u.user_id, on, text, {
     inline_keyboard: [
       ...(to.length ? [[25, 50, 100].map((v) => ({text: `⚖️ ${v}% equal`, callback_data: `t:fe${v}`}))] : []),
-      ...(all.length > 1 ? [[{text: "◀️", callback_data: `t:fd${src.n > 1 ? src.n - 1 : all.length}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}`}, {text: "▶️", callback_data: `t:fd${src.n < all.length ? src.n + 1 : 1}`}]] : []),
+      ...(all.length > 1 ? [[{text: "◀️", callback_data: `t:fd${prev}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}`}, {text: "▶️", callback_data: `t:fd${next}`}]] : []),
       [ui.BACK, FLEET_BTN, ui.MENU_BTN],
     ],
   });

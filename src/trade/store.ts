@@ -110,6 +110,20 @@ CREATE TABLE IF NOT EXISTS auto_buy (
 );
 `;
 
+/** Kept equal to migrations/0011 by a test. */
+export const GONE_TABLES = `
+CREATE TABLE IF NOT EXISTS trade_gone (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  address TEXT NOT NULL,
+  enc TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS trade_gone_user ON trade_gone(user_id);
+`;
+
 /** Columns added to `trades` later. The defaults are right for every older trade: wallet 1, nobody referred them. */
 const MORE_COLUMNS: Record<string, string> = {
   w: "INTEGER NOT NULL DEFAULT 1",
@@ -126,7 +140,7 @@ const ready = new WeakSet<D1Database>();
 /** Trading makes its own tables, apart from the rest of the bot: a problem here can't stop buy alerts. */
 export async function ensureTradeTables(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES + AUTO_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
+  await db.batch((TRADE_TABLES + WALLET_TABLES + REFER_TABLES + FLEET_TABLES + AUTO_TABLES + GONE_TABLES).split(";").map((s) => s.trim()).filter(Boolean).map((s) => db.prepare(s)));
   const have = new Set(((await db.prepare("SELECT name FROM pragma_table_info('trades')").all<{name: string}>()).results ?? []).map((c) => c.name));
   for (const [name, type] of Object.entries(MORE_COLUMNS)) {
     if (have.has(name)) continue;
@@ -217,22 +231,27 @@ export async function walletsOf(db: D1Database, id: number | string): Promise<{n
   return (await db.prepare("SELECT 1 AS n, address FROM trade_users WHERE user_id = ?1 UNION ALL SELECT n, address FROM trade_wallets WHERE user_id = ?1 ORDER BY n").bind(String(id)).all<{n: number; address: `0x${string}`}>()).results ?? [];
 }
 
+/** The lowest free numbers: a deleted wallet leaves a gap, and numbers never go past MAX_WALLETS. */
+export function nextNumbers(taken: number[], count: number): number[] {
+  return Array.from({length: MAX_WALLETS}, (_, i) => i + 1).filter((n) => !taken.includes(n)).slice(0, count);
+}
+
 /** Makes wallet number `n`, only when it is the next one. The number is on the button, so a tap that comes twice makes one wallet. */
 export async function addWallet(db: D1Database, env: Env, id: number, n: number, now = Date.now()): Promise<boolean> {
-  if (n > MAX_WALLETS || n !== (await walletsOf(db, id)).length + 1) return false;
+  if (n > MAX_WALLETS || n !== nextNumbers((await walletsOf(db, id)).map((w) => w.n), 1)[0]) return false;
   return saveWallet(db, env, id, n, generatePrivateKey(), now);
 }
 
 /** Makes the wallets that are missing to have `total`. Gives how many were made. */
 export async function addWallets(db: D1Database, env: Env, id: number, total: number, now = Date.now()): Promise<number> {
-  const have = (await walletsOf(db, id)).length;
+  const have = (await walletsOf(db, id)).map((w) => w.n);
   const want = Math.min(total, MAX_WALLETS);
-  if (have >= want) return 0;
+  if (have.length >= want) return 0;
   await checkSecret(db, env);
-  const rows = Array.from({length: want - have}, (_, i) => {
+  const rows = nextNumbers(have, want - have.length).map((n) => {
     const key = generatePrivateKey();
     const address = privateKeyToAccount(key).address;
-    return db.prepare("INSERT OR IGNORE INTO trade_wallets (user_id, n, address, enc, created_at) VALUES (?, ?, ?, ?, ?)").bind(String(id), have + i + 1, address, encryptKey(secretOf(env), key, address), now);
+    return db.prepare("INSERT OR IGNORE INTO trade_wallets (user_id, n, address, enc, created_at) VALUES (?, ?, ?, ?, ?)").bind(String(id), n, address, encryptKey(secretOf(env), key, address), now);
   });
   // A second tap at the same time finds the numbers taken and changes nothing.
   return (await db.batch(rows)).reduce((a, r) => a + (r.meta?.changes ?? 0), 0);
@@ -267,7 +286,7 @@ export async function importWallet(db: D1Database, env: Env, id: number, key: `0
     const have = all.find((w) => w.address.toLowerCase() === address);
     if (have) return {state: "have", n: have.n};
     if (all.length >= MAX_WALLETS) break;
-    const n = all.length + 1;
+    const n = nextNumbers(all.map((w) => w.n), 1)[0];
     if (await saveWallet(db, env, id, n, key, now)) return {state: "added", n};
   }
   return {state: "full", n: 0};

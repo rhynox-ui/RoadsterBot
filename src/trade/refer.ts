@@ -53,7 +53,7 @@ export async function referView(d: Deps, id: string): Promise<{text: string; mar
 export async function referCron(d: Deps, lock: (user: string, run: () => Promise<void>) => Promise<unknown>): Promise<void> {
   const now = d.now ?? Date.now();
   // For a day. After that the trader's wallet is empty for good, or it would have worked.
-  const open = (await d.db.prepare("SELECT * FROM trades WHERE ref_state IN ('due', 'sent') AND status = 'done' AND created_at > ? ORDER BY RANDOM() LIMIT 10").bind(now - 86_400_000).all<Trade>()).results ?? [];
+  const open = (await d.db.prepare("SELECT * FROM trades WHERE ref_state IN ('due', 'sent') AND status = 'done' AND w > 0 AND created_at > ? ORDER BY RANDOM() LIMIT 10").bind(now - 86_400_000).all<Trade>()).results ?? [];
   for (const t of open) await lock(t.user_id, async () => void (await payRef(d, t.id))).catch((e) => console.log("referral", t.id, String((e as Error)?.message ?? e).slice(0, 200)));
   const news = (await d.db.prepare("SELECT ref_by, COUNT(*) AS n, SUM(CAST(ref_fee AS REAL)) AS sum, MAX(id) AS last FROM trades WHERE ref_state = 'paid' GROUP BY ref_by LIMIT 10").all<{ref_by: string; n: number; sum: number; last: number}>()).results ?? [];
   for (const r of news) {

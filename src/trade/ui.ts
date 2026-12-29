@@ -206,6 +206,7 @@ export const HELP = [
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key, or puts the keys of many wallets in one locked file. Save it, and never share it.",
+  "🗑 Delete wallet removes one wallet or your whole fleet. Wallet 1 stays, and you can undo it for 30 days.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
 ].join("\n");
@@ -243,14 +244,16 @@ export const walletsText = (ws: {n: number; address: string; bal: bigint}[], on:
     "Send only coins on the <b>Core</b> network. Every wallet has its own key: save each one with <b>Export key</b>.",
     "📤 Withdraw, 🔑 Export key and 📊 Positions are for the wallet you trade with.",
   ].join("\n");
-export const walletButtons = (count: number, on: number, max: number): Markup => {
-  const pick = count > 1 ? Array.from({length: count}, (_, k): Btn => ({text: `${on === k + 1 ? "✓ " : ""}${count > 6 ? k + 1 : walletName(k + 1)}`, callback_data: `t:wu:${k + 1}`})) : [];
+export const walletButtons = (ns: number[], on: number, next: number | undefined, gone: boolean): Markup => {
+  const count = ns.length;
+  const pick = count > 1 ? ns.map((n): Btn => ({text: `${on === n ? "✓ " : ""}${count > 6 ? n : walletName(n)}`, callback_data: `t:wu:${n}`})) : [];
   return {
     inline_keyboard: [
       ...grid(pick, count > 6 ? 5 : 3),
       [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
-      ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
+      ...(next ? [[{text: "➕ New wallet", callback_data: `t:wn:${next}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
       [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
+      ...(count > 1 || gone ? [[{text: "🗑 Delete wallet", callback_data: "t:d"}]] : []),
       [{text: "🔄 Refresh", callback_data: "t:wal"}, BACK, MENU_BTN],
     ],
   };

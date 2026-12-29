@@ -9,7 +9,7 @@ import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
 import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
-import {ensureTradeTables, position, setPending, AUTO_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
+import {ensureTradeTables, position, setPending, AUTO_TABLES, GONE_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
 import {privateRoute, tokenIn} from "../src/trade/route";
@@ -22,6 +22,7 @@ test("trading tables = migration 0006", () => {
   assert.equal(strip(WALLET_TABLES), strip(readFileSync(new URL("../migrations/0007_wallets.sql", import.meta.url), "utf8")));
   assert.equal(strip(REFER_TABLES), strip(readFileSync(new URL("../migrations/0008_referrals.sql", import.meta.url), "utf8")));
   assert.equal(strip(AUTO_TABLES), strip(readFileSync(new URL("../migrations/0010_auto.sql", import.meta.url), "utf8")));
+  assert.equal(strip(GONE_TABLES), strip(readFileSync(new URL("../migrations/0011_gone.sql", import.meta.url), "utf8")));
   assert.equal(strip(FLEET_TABLES), strip(readFileSync(new URL("../migrations/0009_fleet.sql", import.meta.url), "utf8")));
 });
 

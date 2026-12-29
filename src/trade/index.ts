@@ -7,13 +7,14 @@ import {esc} from "../format";
 import {ensureToken, searchMemeko} from "../market";
 import {balances, claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, withdraw, withdrawToken, withLock} from "./engine";
 import {sendCard, tokenInfo} from "./info";
-import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
+import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, nextNumbers, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
 import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
 import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, manyButton, onFleetTap, onFleetTyped, openJob} from "./fleet";
 import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} from "./auto";
 import {backTo, sendsNew, visit} from "./nav";
+import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
 import {onExportTap} from "./export";
 import {edit, show, usdNow, type Deps} from "./screen";
 
@@ -82,9 +83,9 @@ async function menu(d: Deps, u: TradeUser, on?: any) {
 async function wallet(d: Deps, u: TradeUser, on?: any) {
   await visit(d.db, u.user_id, "t:wal");
   const all = await walletsOf(d.db, u.user_id);
-  const [usd, bals] = await Promise.all([usdNow(d), coreIn(d.client, all)]);
+  const [usd, bals, gone] = await Promise.all([usdNow(d), coreIn(d.client, all), d.db.prepare("SELECT 1 AS x FROM trade_gone WHERE user_id = ? LIMIT 1").bind(u.user_id).first()]);
   const text = all.length > 1 ? ui.walletsText(all.map((w, i) => ({...w, bal: bals[i]})), u.n, usd) : ui.walletText(u.address, bals[0], usd);
-  await show(d, u.user_id, on, text, ui.walletButtons(all.length, u.n, MAX_WALLETS));
+  await show(d, u.user_id, on, text, ui.walletButtons(all.map((w) => w.n), u.n, nextNumbers(all.map((w) => w.n), 1)[0], !!gone));
 }
 
 async function refer(d: Deps, u: TradeUser, on?: any) {
@@ -480,6 +481,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       return;
     }
     const u = active;
+    if (isRemoveTap(data)) return onRemoveTap(d, u, data, on, answer);
     if (/^t:k[xzc]:/.test(data)) return onExportTap(d, u, data, on, answer);
     if (data.startsWith("t:au")) return onAutoTap(d, u, data, on, answer);
     if (data.startsWith("t:f")) return onFleetTap(d, u, data, on, answer);
@@ -593,6 +595,7 @@ export async function tradeCron(d: Deps): Promise<void> {
     const r = await d.tg.call("setMyCommands", {commands: PRIVATE_COMMANDS, scope: {type: "all_private_chats"}});
     if (r.ok) await setMeta(d.db, "trade:menu", mark);
   }
+  await forgetGone(d);
   const now = d.now ?? Date.now();
   const stuck = (await d.db.prepare("SELECT * FROM trades WHERE status = 'new' AND job = '' AND created_at < ? LIMIT 20").bind(now - 100_000).all<Trade>()).results ?? [];
   for (const t of stuck) {
