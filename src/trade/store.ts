@@ -353,10 +353,11 @@ export type Pending =
   // My fleet (fleet.ts). token "" = CORE.
   | {t: "fleetca"; side: "b" | "s"}
   | {t: "fleetamt" | "fleetslip" | "fleeteach"; state: string}
-  | {t: "fleetcoin"}
+  /** `from`: to distribute from that wallet, not to withdraw. */
+  | {t: "fleetcoin"; from?: number}
   | {t: "fleetto"; token: string}
   | {t: "fleetsend"; token: string; to: string}
-  | {t: "fleetshare"; from: number}
+  | {t: "fleetshare"; from: number; token?: string}
   // Auto buy (auto.ts).
   | {t: "autoamt" | "autoeach" | "autoslip"};
 

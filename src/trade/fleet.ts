@@ -31,7 +31,7 @@ const GIVE_UP_MS = 15 * 60_000;
 const CONFIRM_MS = 10 * 60_000;
 
 export interface Plan {
-  /** send: from every wallet to one address. share: from the mother wallet to the others. */
+  /** send: from every wallet to one address. share: from the mother wallet to the others, CORE or a token. */
   kind: "buy" | "sell" | "send" | "share";
   /** "" = CORE. */
   token: string;
@@ -164,7 +164,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
       [{text: "✅ Select all", callback_data: "t:f+all"}, {text: "✖️ Clear", callback_data: "t:f-all"}],
       ...(card ? [[{text: "↩️ Back to the order", callback_data: ui.pack("f", card.s)}]] : []),
       [{text: "🟢 Buy", callback_data: "t:fb"}, {text: "🔴 Sell", callback_data: "t:fv"}],
-      [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
+      [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute", callback_data: "t:fd"}],
       ...(more.length ? [more.map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))] : []),
       [{text: "⚡ Auto buy", callback_data: "t:au"}, {text: "🔑 Export keys", callback_data: "t:kx:s"}],
       [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}, ...(all.length > 1 ? [{text: "🗑 Delete", callback_data: s.size ? "t:ds" : "t:d"}] : [])],
@@ -298,37 +298,109 @@ async function askSend(d: Deps, u: TradeUser, token: string, to: string) {
   ]);
 }
 
-async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
-  const {all, on: sel} = await ticked(d, u);
+/** The parts of what the mother wallet has that can be split equally. */
+const PARTS = [25, 50, 100];
+const partName = (v: number) => (v === 100 ? "Max" : `${v}%`);
+/** Less CORE than this each isn't worth the network fee: what a full share leaves behind. */
+const SHARE_MIN = parseEther("0.01");
+interface Coin {
+  /** "" = CORE. */
+  token: string;
+  symbol: string;
+  decimals: number;
+}
+const coinOf = async (d: Deps, token: string): Promise<Coin | null> => {
+  if (!token) return ui.CORE_COIN;
+  const t = await ensureToken(d.db, d.client, token);
+  return t ? {token, symbol: t.symbol || "TOKEN", decimals: t.decimals} : null;
+};
+/**
+ * What each of `n` wallets gets from `pct` percent of `have`. Rounded down to six digits, so the parts never add up to
+ * more than there is.
+ */
+function evenly(have: bigint, pct: number, n: number, decimals: number): bigint {
+  const each = (have * BigInt(Math.round(pct * 100))) / 10_000n / BigInt(n);
+  const unit = 10n ** BigInt(Math.max(0, decimals - 6));
+  return each >= unit ? (each / unit) * unit : each;
+}
+/** What the mother wallet can split between `n` others. Of CORE a few network fees more than needed stay behind, so "Max" still fits when fees move before the "Yes". */
+const toSplit = (d: Deps, src: TradeUser, c: Coin, n: number) => (c.token ? tokensIn(d.client, c.token, [{n: 1, address: src.address as Hex}]).then((v) => v[0]) : shareable(d, src, n + 1 + Math.ceil(n / 4)));
+/** The end of a Distribute button: which token. Nothing for CORE. */
+const tail = (token: string) => (token ? `:${token.slice(2)}` : "");
+
+/** Distribute, all on one page: CORE or a token, tick who gets it, then tap how much. The summary with "Yes" comes after that. */
+async function askShare(d: Deps, u: TradeUser, from: number, token: string, on?: any) {
+  const [{all, on: sel}, c] = await Promise.all([ticked(d, u), coinOf(d, token)]);
+  if (!c) return void (await say(d, u, "I can't read a token at that address on Core. Check it and try again."));
   const src = all.find((w) => w.n === from) ?? all[0];
-  const to = sel.filter((w) => w.n !== src.n);
-  const have = await maxSend(d, (await getUser(d.db, u.user_id, src.n))!);
-  await visit(d.db, u.user_id, `t:fd${src.n}`);
-  await setPending(d.db, Number(u.user_id), {t: "fleetshare", from: src.n}, d.now);
-  const text = [
-    "🔀 <b>Distribute CORE</b>",
-    `Mother wallet: <b>${ui.walletName(src.n)}</b> with ${ui.core(have)} to share`,
-    to.length ? `To: <b>${count(to.length)}</b> (${ranges(to.map((w) => w.n))})` : "To: no other wallet is ticked yet. Tap 🚗 My fleet and tick some.",
-    "",
-    "Send how much CORE <b>each</b> wallet gets, like <b>9</b>.",
-    "For different amounts: <code>2=20 3=15 4-8=10</code>",
-    ...(to.length ? ["", `Or tap a part of ${ui.walletName(src.n)}, split equally between them:`] : []),
-  ].join("\n");
+  const others = all.filter((w) => w.n !== src.n);
+  const s = new Set(sel.map((w) => w.n));
+  const to = others.filter((w) => s.has(w.n));
+  const have = await toSplit(d, (await getUser(d.db, u.user_id, src.n))!, c, to.length);
+  const t = tail(token);
+  const sym = symOf(c.symbol);
+  const shown = (v: bigint) => (token ? `${amount(ui.n18(v, c.decimals))} ${sym}` : ui.core(v));
+  const enough = to.length > 0 && evenly(have, 100, to.length, c.decimals) >= (token ? 1n : SHARE_MIN);
+  await visit(d.db, u.user_id, `t:fd${src.n}${t}`);
+  await setPending(d.db, Number(u.user_id), {t: "fleetshare", from: src.n, token}, d.now);
+  const step = others.length
+    ? to.length
+      ? [
+          `To: <b>${count(to.length)}</b> (${ranges(to.map((w) => w.n))})`,
+          "",
+          ...(enough
+            ? ["<b>Each wallet gets:</b>", ...PARTS.map((v) => `⚖️ ${partName(v)} equal: ${shown(evenly(have, v, to.length, c.decimals))}`), "", "Tap one, or ✏️ Custom. I ask you before anything is sent."]
+            : [`${ui.walletName(src.n)} has too little ${sym} to share. Send ${sym} to it first, or pick another mother wallet.`]),
+        ]
+      : ["", `👇 Tick the wallets that should get ${sym}, or tap ✅ Select all. Then you pick how much.`]
+    : ["", "You have only one wallet. Make more first, then share between them."];
+  const text = [`🔀 <b>Distribute ${sym}</b>`, ...(token ? [`<code>${token}</code>`] : []), `Mother wallet: <b>${ui.walletName(src.n)}</b> with ${shown(have)} to share`, ...step].join("\n");
   const at = all.findIndex((w) => w.n === src.n);
   const [prev, next] = [all.at(at - 1)!.n, all[(at + 1) % all.length].n];
   await show(d, u.user_id, on, text, {
     inline_keyboard: [
-      ...(to.length ? [[25, 50, 100].map((v) => ({text: `⚖️ ${v}% equal`, callback_data: `t:fe${v}`}))] : []),
-      ...(all.length > 1 ? [[{text: "◀️", callback_data: `t:fd${prev}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}`}, {text: "▶️", callback_data: `t:fd${next}`}]] : []),
+      ...(others.length ? [[{text: token ? "CORE" : "✓ CORE", callback_data: `t:fd${src.n}`}, {text: token ? `✓ ${c.symbol.slice(0, 16)} ▾` : "🪙 My tokens", callback_data: `t:fm${src.n}:0`}]] : []),
+      ...ui.grid(others.map((w) => ({text: `${s.has(w.n) ? "✅ " : ""}${w.n}`, callback_data: `t:fg${src.n}${s.has(w.n) ? "-" : "+"}${w.n}${t}`})), 5),
+      ...(others.length ? [[{text: "✅ Select all", callback_data: `t:fg${src.n}+all${t}`}, {text: "✖️ Clear", callback_data: `t:fg${src.n}-all${t}`}]] : [[5, 10, MAX_WALLETS].map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))]),
+      ...(enough ? [PARTS.map((v) => ({text: `⚖️ ${partName(v)} equal`, callback_data: `t:fe${v}:${src.n}${t}`})), [{text: "✏️ Custom", callback_data: `t:fx${src.n}${t}`}]] : []),
+      ...(others.length ? [[{text: "◀️", callback_data: `t:fd${prev}${t}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}${t}`}, {text: "▶️", callback_data: `t:fd${next}${t}`}]] : []),
       [ui.BACK, FLEET_BTN, ui.MENU_BTN],
     ],
   });
 }
 
+/** Every token in the mother wallet, to pick the one to distribute. */
+async function askShareToken(d: Deps, u: TradeUser, from: number, page: number, on: any) {
+  const src = await getUser(d.db, u.user_id, from);
+  if (!src) return void (await say(d, u, "I can't find the mother wallet. Start again from 🚗 My fleet."));
+  if (!page) await d.tg.call("sendChatAction", {chat_id: u.user_id, action: "typing"});
+  const {held, hidden} = await tokensOf(d, u, [src.address], !page);
+  await visit(d.db, u.user_id, `t:fm${from}:${page}`);
+  await setPending(d.db, Number(u.user_id), {t: "fleetcoin", from}, d.now);
+  await show(d, u.user_id, on, ui.tokensText(ui.walletName(from), held.length, hidden), ui.tokensButtons(held, page, (t) => `t:fd${from}:${t}`, (p) => `t:fm${from}:${p}`));
+}
+
+/** "✏️ Custom": an amount for each, a part to split, or a different amount for each. */
+async function askShareCustom(d: Deps, u: TradeUser, from: number, token: string, to: Wallet[]) {
+  const c = await coinOf(d, token);
+  await setPending(d.db, Number(u.user_id), {t: "fleetshare", from, token}, d.now);
+  await say(d, u, `✏️ <b>How much ${symOf(c?.symbol ?? "TOKEN")}?</b>\nFrom ${ui.walletName(from)} to ${count(to.length)} (${ranges(to.map((w) => w.n))})\n\n• The same for each: <b>9</b>\n• A part of ${ui.walletName(from)}, split equally: <b>30%</b>\n• Different amounts: <code>${to[0].n}=20${to[1] ? ` ${to[1].n}=15` : ""}</code>`, [[ui.STEP_BACK, {text: "Cancel", callback_data: "t:f"}]]);
+}
+
+/** `pct` percent of what the mother wallet has, split equally between the ticked ones. Then the summary. */
+async function shareEvenly(d: Deps, u: TradeUser, from: number, token: string, pct: number, to: Wallet[]) {
+  const [src, c] = await Promise.all([getUser(d.db, u.user_id, from), coinOf(d, token)]);
+  if (!src || !c) return say(d, u, "I can't find that wallet or token now. Start again from 🚗 My fleet.");
+  if (!to.length) return askShare(d, u, from, token);
+  const each = evenly(await toSplit(d, src, c, to.length), pct, to.length, c.decimals);
+  if (each <= 0n) return say(d, u, `${ui.walletName(from)} has no ${symOf(c.symbol)} to share. Send some to it first.`);
+  return sharePlan(d, u, from, c, to.map((w) => ({n: w.n, amt: formatUnits(each, c.decimals)})));
+}
+
 /* ---------- one summary, one yes ---------- */
 
-/** Digits after the point of the amounts in a plan: buying and sharing are counted in CORE. */
-const digits = (p: Pick<Plan, "kind" | "decimals">) => (p.kind === "buy" || p.kind === "share" ? 18 : p.decimals);
+/** Digits after the point of the amounts in a plan: buying is counted in CORE. */
+const digits = (p: Pick<Plan, "kind" | "decimals">) => (p.kind === "buy" ? 18 : p.decimals);
 const readable = (p: Pick<Plan, "kind" | "decimals">, amt: string) => parseUnits(amt, digits(p));
 /** What one wallet will use of what it has. */
 const part = (p: Pick<Plan, "kind" | "decimals">, amt: string, have: bigint) => (amt.endsWith("%") ? (have * BigInt(Math.round(Number(amt.slice(0, -1)) * 100))) / 10_000n : readable(p, amt));
@@ -367,11 +439,24 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
     const src = await getUser(d.db, u.user_id, p.from);
     if (!src) return void (await say(d, u, "I can't find the mother wallet. Start again from 🚗 My fleet."));
     p = {...p, items: p.items.filter((i) => i.n !== p.from)};
-    if (!p.items.length) return void (await say(d, u, "Tick the wallets that should get CORE first. The mother wallet doesn't count."));
-    if (p.items.some((i) => i.amt.endsWith("%"))) return void (await say(d, u, "Send an amount of CORE, like <b>9</b>, not a part."));
+    if (!p.items.length) return void (await say(d, u, `Tick the wallets that should get ${sym} first. The mother wallet doesn't count.`));
+    if (p.items.some((i) => i.amt.endsWith("%"))) return void (await say(d, u, `Send an amount of ${sym} for each wallet, like <b>9</b>, not a part.`));
     total = p.items.reduce((a, i) => a + readable(p, i.amt), 0n);
-    const most = await shareable(d, src, p.items.length);
-    if (total > most) return void (await say(d, u, `That is ${ui.exact(total, 18)} CORE together. ${ui.walletName(p.from)} can share up to <b>${amount(ui.n18(most))} CORE</b>. Send a smaller number, or add CORE first.`));
+    const core = await d.client.getBalance({address: src.address});
+    let has = core;
+    let most: bigint;
+    if (p.token) {
+      const to = p.items.map((i) => by.get(i.n)!);
+      const [held, gas, theirs] = await Promise.all([tokensIn(d.client, p.token, [{n: p.from, address: src.address as Hex}]), transferGas(d.client), coreIn(d.client, to)]);
+      most = has = held[0];
+      // One transfer after another, and each one only starts with the most it may cost still there.
+      const fees = gas + (gas * BigInt(p.items.length) * 2n) / 5n;
+      if (core < fees) return void (await say(d, u, `${ui.walletName(p.from)} pays the network fee of each transfer and needs about <b>${amount(ui.n18(fees))} CORE</b> for that. It has ${ui.core(core)}. Add a little CORE, or pick fewer wallets.`));
+      const dry = to.filter((_, k) => theirs[k] < gas).map((w) => w.n);
+      if (dry.length) skipped.push(`💡 No CORE yet in: ${ranges(dry)}. They get the tokens, but need a little CORE to sell or send them later.`);
+    } else most = await shareable(d, src, p.items.length);
+    if (total > most) return void (await say(d, u, `That is ${n(total)} together. ${ui.walletName(p.from)} can share up to <b>${amount(ui.n18(most, p.decimals))} ${sym}</b>. Send a smaller number, or add ${sym} first.`));
+    extra.push(`👛 ${ui.walletName(p.from)} keeps: ≈ ${amount(ui.n18(has - total, p.decimals))} ${sym}`);
   } else {
     const ws = p.items.map((i) => by.get(i.n)!);
     const [core, held, gas] = await Promise.all([coreIn(d.client, ws), p.token ? tokensIn(d.client, p.token, ws) : null, transferGas(d.client)]);
@@ -416,11 +501,11 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
 
   if (auto && !stop) return run(d, u, auto.id, {...p, note: skipped.join("\n")});
   const same = new Set(p.items.map((i) => i.amt)).size === 1;
-  const unit = p.kind === "buy" || p.kind === "share" ? " CORE" : ` ${sym}`;
+  const unit = p.kind === "buy" ? " CORE" : ` ${sym}`;
   const label = (a: string) => (a.endsWith("%") ? a : `${a}${unit}`);
   const groups = [...new Set(p.items.map((i) => i.amt))].map((a) => `• ${ranges(p.items.filter((i) => i.amt === a).map((i) => i.n))}: <b>${label(a)}</b> each`);
   const c = count(p.items.length);
-  const head = {buy: `🟢 <b>Buy ${sym} in ${c}?</b>`, sell: `🔴 <b>Sell ${sym} from ${c}?</b>`, send: `📤 <b>Send ${sym} from ${c}?</b>`, share: `🔀 <b>Give CORE to ${c}?</b>`}[p.kind];
+  const head = {buy: `🟢 <b>Buy ${sym} in ${c}?</b>`, sell: `🔴 <b>Sell ${sym} from ${c}?</b>`, send: `📤 <b>Send ${sym} from ${c}?</b>`, share: `🔀 <b>Give ${sym} to ${c}?</b>`}[p.kind];
   const mine = all.find((w) => w.address.toLowerCase() === p.to.toLowerCase());
   const text = [
     ...(auto ? [`⚡ <b>Auto buy stopped.</b> ${stop}`, ""] : []),
@@ -430,7 +515,7 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
     ...(p.kind === "send" ? [`To: <code>${p.to}</code>${mine ? ` (your ${ui.walletName(mine.n)})` : ""}`] : []),
     "",
     ...(same ? [`👛 Wallets: ${ranges(p.items.map((i) => i.n))}`, `💳 Each: <b>${label(p.items[0].amt)}</b>`] : groups.slice(0, MAX_WALLETS)),
-    `🧮 Together: <b>${p.kind === "buy" || p.kind === "share" ? `${ui.exact(total, 18)} CORE` : `${p.items.some((i) => i.amt.endsWith("%")) ? "≈ " : ""}${p.kind === "sell" ? `${amount(ui.n18(total, p.decimals))} ${sym}` : n(total)}`}</b>`,
+    `🧮 Together: <b>${p.kind === "buy" ? `${ui.exact(total, 18)} CORE` : `${p.items.some((i) => i.amt.endsWith("%")) ? "≈ " : ""}${p.kind === "sell" ? `${amount(ui.n18(total, p.decimals))} ${sym}` : n(total)}`}</b>`,
     ...extra,
     ...(skipped.length ? ["", ...skipped] : []),
     ...(p.kind === "send" ? ["", "Check the address. This can't be undone."] : []),
@@ -493,7 +578,7 @@ async function send(d: Deps, j: Job, p: Plan, i: Item, minNonce = 0): Promise<Tr
     if (await claimTap(d, req, j.user_id, w, side, j.id)) {
       const base = {req, messageId: null, token: p.token, symbol: p.symbol, decimals: p.decimals};
       if (p.kind === "buy") await trade(d, u, {...base, side: "buy", amount: parseEther(i.amt), slippage: p.slip});
-      else if (p.kind === "share") await withdraw(d, u, {...base, to: (await getUser(d.db, j.user_id, i.n))!.address, amount: parseEther(i.amt)}, minNonce);
+      else if (p.kind === "share") await (p.token ? withdrawToken : withdraw)(d, u, {...base, to: (await getUser(d.db, j.user_id, i.n))!.address, amount: readable(p, i.amt)}, minNonce);
       else {
         const have = p.token ? (await d.client.readContract({address: p.token as Hex, abi: tokenAbi, functionName: "balanceOf", args: [u.address]})) : await maxSend(d, u);
         const amount = part(p, i.amt, have);
@@ -604,15 +689,17 @@ async function result(d: Deps, j: Job, p: Plan, all: Item[]) {
         buy: [`✅ <b>Bought ${tokens}</b>`, `💳 Spent: ${ui.core(core)}`, `🚗 In ${c}`],
         sell: [`✅ <b>Sold ${tokens}</b>`, `💰 Received: ${ui.core(core - sum((t) => BigInt(t.fee)))}`, `🚗 From ${c}`],
         send: [`✅ <b>Sent ${p.token ? tokens : ui.core(core)}</b>`, `To: <code>${p.to}</code>`, `🚗 From ${c}`],
-        share: [`✅ <b>Shared ${ui.core(core)}</b>`, `From: ${ui.walletName(p.from)}`, `🚗 To ${c}`],
+        share: [`✅ <b>Shared ${p.token ? tokens : ui.core(core)}</b>`, `From: ${ui.walletName(p.from)}`, `🚗 To ${c}`],
       }[p.kind]
     : [`❌ <b>Nothing was ${p.kind === "buy" || p.kind === "sell" ? "traded" : "sent"}</b>`];
   // The same reason once, with all its wallets.
   for (const note of new Set(bad.map((i) => i.note))) lines.push("", `❌ Wallet ${ranges(bad.filter((i) => i.note === note).map((i) => i.n))}: ${esc(note)}`);
   if (p.note) lines.push("", p.note);
+  // These wallets hold the token now.
+  const got = p.kind === "buy" || p.kind === "share";
   const rows: any[][] = [];
   if (bad.length) rows.push([{text: `🔁 Try the ${bad.length === 1 ? "failed one" : `${bad.length} failed ones`} again`, callback_data: `t:fr:${j.id}`}]);
-  if (p.token) rows.push([{text: p.kind === "buy" ? "🔴 Sell" : "🟢 Buy", callback_data: p.kind === "buy" && ok.length ? `t:fq:${j.id}` : ui.pack("f", {token: p.token, side: p.kind === "buy" ? "s" : "b", amt: "", slip: p.slip || 500, w: 1})}]);
+  if (p.token) rows.push([{text: got ? "🔴 Sell" : "🟢 Buy", callback_data: got && ok.length ? `t:fq:${j.id}` : ui.pack("f", {token: p.token, side: got ? "s" : "b", amt: "", slip: p.slip || 500, w: 1})}]);
   rows.push([FLEET_BTN, ui.MENU_BTN]);
   const e = j.message_id ? await edit(d, j.user_id, j.message_id, lines.join("\n"), {inline_keyboard: rows}) : {ok: false};
   if (!e.ok) await d.tg.send(j.user_id, lines.join("\n"), {reply_markup: {inline_keyboard: rows}});
@@ -633,18 +720,20 @@ export async function fleetCron(d: Deps, budgetMs = 0, pollMs = 4_000): Promise<
 
 /* ---------- taps and typed answers ---------- */
 
+const hexOf = (h: string | undefined) => (h ? `0x${h}` : "");
 /** Buttons "t:f…" that aren't a whole choice. */
 export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, answer: Answer): Promise<unknown> {
   const id = Number(u.user_id);
   const f = data.slice(3);
-  const tick = /^([+-])(all|\d{1,2})$/.exec(f);
+  // In the fleet, and on the Distribute page of one mother wallet ("g1+2", for a token with its address after it).
+  const tick = /^(?:g(\d{1,2}))?([+-])(all|\d{1,2})(?::([0-9a-f]{40}))?$/.exec(f);
   if (tick) {
     await answer();
     // One line per wallet, so quick taps one after another can't undo each other.
-    const n = tick[2] === "all" ? 0 : Number(tick[2]);
-    if (tick[1] === "-") await d.db.prepare(`DELETE FROM fleet_sel WHERE user_id = ?1 AND (?2 = 0 OR n = ?2)`).bind(u.user_id, n).run();
+    const n = tick[3] === "all" ? 0 : Number(tick[3]);
+    if (tick[2] === "-") await d.db.prepare(`DELETE FROM fleet_sel WHERE user_id = ?1 AND (?2 = 0 OR n = ?2)`).bind(u.user_id, n).run();
     else await d.db.batch((await walletsOf(d.db, u.user_id)).filter((w) => !n || w.n === n).map((w) => d.db.prepare("INSERT OR IGNORE INTO fleet_sel (user_id, n) VALUES (?, ?)").bind(u.user_id, w.n)));
-    return fleetHome(d, u, on);
+    return tick[1] ? askShare(d, u, Number(tick[1]), hexOf(tick[4]), on) : fleetHome(d, u, on);
   }
   const {on: sel} = await ticked(d, u);
   const list = /^l:(\d{1,3})$/.exec(f);
@@ -667,16 +756,17 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
   }
   const cut = /^a(25|50|100)$/.exec(f);
   if (cut) return p?.t === "fleetsend" ? sendPlan(d, u, p, sel.map((w) => ({n: w.n, amt: `${cut[1]}%`}))) : old();
-  const even = /^e(25|50|100)?$/.exec(f); // without a number: a button from before there were parts
+  // Without a wallet in it: a button from before the mother wallet was part of it.
+  const even = /^e(25|50|100)?(?::(\d{1,2})(?::([0-9a-f]{40}))?)?$/.exec(f);
   if (even) {
-    if (p?.t !== "fleetshare") return old();
-    const src = await getUser(d.db, id, p.from);
-    const to = sel.filter((w) => w.n !== p.from);
-    if (!src || !to.length) return old();
-    // Down to six digits, so the parts never add up to more than there is.
-    const each = (((await shareable(d, src, to.length)) * BigInt(even[1] ?? 100)) / 100n / BigInt(to.length) / 10n ** 12n) * 10n ** 12n;
-    if (each <= 0n) return say(d, u, `${ui.walletName(p.from)} has no CORE to share. Send CORE to it first.`);
-    return sharePlan(d, u, p.from, to.map((w) => ({n: w.n, amt: formatUnits(each, 18)})));
+    const from = even[2] ? Number(even[2]) : p?.t === "fleetshare" ? p.from : 0;
+    return from ? shareEvenly(d, u, from, hexOf(even[3]), Number(even[1] ?? 100), sel.filter((w) => w.n !== from)) : old();
+  }
+  const custom = /^x(\d{1,2})(?::([0-9a-f]{40}))?$/.exec(f);
+  if (custom) {
+    const from = Number(custom[1]);
+    const to = sel.filter((w) => w.n !== from);
+    return to.length ? askShareCustom(d, u, from, hexOf(custom[2]), to) : askShare(d, u, from, hexOf(custom[2]), on);
   }
   const go = /^k:([0-9a-f]{8})$/.exec(f);
   if (go) return start(d, u, go[1]);
@@ -687,15 +777,17 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
     return say(d, u, `Which token do you want to ${f === "b" ? "buy" : "sell"} with ${count(sel.length)}?\nSend me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.`, [[ui.BACK, {text: "Cancel", callback_data: "t:f"}]]);
   }
   if (f === "s") return askCoin(d, u, sel);
-  const mother = /^d(\d{0,2})$/.exec(f);
-  if (mother) return askShare(d, u, Number(mother[1] || MOTHER), mother[1] ? on : undefined);
+  const mother = /^d(\d{0,2})(?::([0-9a-f]{40}))?$/.exec(f);
+  if (mother) return askShare(d, u, Number(mother[1] || MOTHER), hexOf(mother[2]), mother[1] ? on : undefined);
+  const coins = /^m(\d{1,2}):(\d{1,3})$/.exec(f);
+  if (coins) return askShareToken(d, u, Number(coins[1]), Number(coins[2]), on);
   const fill = /^t(5|10|20)$/.exec(f);
   if (fill) {
     const made = await addWallets(d.db, d.env, id, Number(fill[1]), d.now);
     if (made) await d.tg.send(u.user_id, `✅ <b>${made} new wallet${made === 1 ? "" : "s"} made.</b> You have ${(await walletsOf(d.db, id)).length} now.\n\nEach one has its own key. Save it: 👛 Wallet → tap the wallet → 🔑 Export key.`);
     return fleetHome(d, u, made ? undefined : on);
   }
-  // "Sell" under a finished buy: with the wallets that bought.
+  // "Sell" under a finished buy or share: with the wallets that got the token.
   const sell = /^q:([0-9a-f]{8})$/.exec(f);
   if (sell) {
     const j = await d.db.prepare("SELECT * FROM fleet_jobs WHERE id = ? AND user_id = ?").bind(sell[1], u.user_id).first<Job>();
@@ -705,7 +797,7 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
       d.db.prepare("DELETE FROM fleet_sel WHERE user_id = ?").bind(u.user_id),
       d.db.prepare("INSERT OR IGNORE INTO fleet_sel (user_id, n) SELECT ?, n FROM fleet_items WHERE job = ? AND state = 'ok'").bind(u.user_id, j.id),
     ]);
-    return fleetCard(d, u, {token: plan.token, side: "s", amt: "", slip: plan.slip, w: 1});
+    return fleetCard(d, u, {token: plan.token, side: "s", amt: "", slip: plan.slip || u.slippage, w: 1});
   }
   const again = /^r:([0-9a-f]{8})$/.exec(f);
   if (again) {
@@ -723,7 +815,7 @@ async function sendPlan(d: Deps, u: TradeUser, p: {token: string; to: string}, i
   if (!t) return void (await say(d, u, "I can't read that token now. Please try again."));
   return confirm(d, u, {kind: "send", token: p.token, symbol: t.symbol || "TOKEN", decimals: t.decimals, slip: 0, to: p.to, from: 0, items});
 }
-const sharePlan = (d: Deps, u: TradeUser, from: number, items: Plan["items"]) => confirm(d, u, {kind: "share", token: "", symbol: "CORE", decimals: 18, slip: 0, to: "", from, items});
+const sharePlan = (d: Deps, u: TradeUser, from: number, c: Coin, items: Plan["items"]) => confirm(d, u, {kind: "share", token: c.token, symbol: c.symbol, decimals: c.decimals, slip: 0, to: "", from, items});
 
 export type FleetPending = Extract<Pending, {t: `fleet${string}`}>;
 export const isFleet = (p: Pending): p is FleetPending => p.t.startsWith("fleet");
@@ -736,10 +828,11 @@ export async function onFleetTyped(d: Deps, u: TradeUser, text: string, p: Fleet
     const at = tokenIn(text);
     const ticker = tickerIn(text) ?? (/^[A-Za-z0-9_.-]{1,24}$/.test(text) && !at ? text : null);
     if (!at && !ticker) return tell("Send the token's address, its memeko link, or its $TICKER.");
-    if (p.t === "fleetcoin" && ticker?.toLowerCase() === "core") return askTo(d, u, "");
+    const coin = (token: string) => (p.t === "fleetcoin" && p.from ? askShare(d, u, p.from, token) : askTo(d, u, token));
+    if (p.t === "fleetcoin" && ticker?.toLowerCase() === "core") return coin("");
     const token = await findToken(at ?? {ticker: ticker!});
     if (!token) return;
-    if (p.t === "fleetcoin") return askTo(d, u, token);
+    if (p.t === "fleetcoin") return coin(token);
     await clearPending(d.db, id);
     return openFleetCard(d, u, token, p.side);
   }
@@ -756,9 +849,14 @@ export async function onFleetTyped(d: Deps, u: TradeUser, text: string, p: Fleet
   if (p.t === "fleetsend" || p.t === "fleetshare") {
     const v = readEach(text);
     if (!v) return tell("Send a number like <b>5</b>, or different amounts like <code>1=20 2=15 3-6=10</code>.");
+    // "9 CORE" while a token is chosen: they mean something else than what would be sent.
+    if (p.token && /core\s*$/i.test(text)) return tell("You picked a token, not CORE. Send only the number, like <b>5</b>, or go ⬅️ Back and pick CORE.");
+    if (p.t === "fleetshare" && "all" in v && v.all.endsWith("%")) return shareEvenly(d, u, p.from, p.token ?? "", Number(v.all.slice(0, -1)), sel.filter((w) => w.n !== p.from));
     const items = "each" in v ? v.each : sel.filter((w) => p.t === "fleetsend" || w.n !== p.from).map((w) => ({n: w.n, amt: v.all}));
     if (!items.length) return say(d, u, "Tick the wallets first: 🚗 My fleet.");
-    return p.t === "fleetsend" ? sendPlan(d, u, p, items) : sharePlan(d, u, p.from, items);
+    if (p.t === "fleetsend") return sendPlan(d, u, p, items);
+    const c = await coinOf(d, p.token ?? "");
+    return c ? sharePlan(d, u, p.from, c, items) : tell("I can't read that token now. Please try again.");
   }
   const s = ui.unpack(p.state)?.s;
   if (!s) return clearPending(d.db, id);

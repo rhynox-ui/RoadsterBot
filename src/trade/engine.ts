@@ -325,12 +325,12 @@ export const transferGas = async (client: PublicClient) => (await gasPriceNow(cl
 
 /** A token's own code decides what sending it costs. Real tokens stay far below this. */
 const MAX_TRANSFER_GAS = 3_000_000n;
-export async function withdrawToken(d: TradeDeps, u: TradeUser, o: {req: string; to: string; token: string; symbol: string; decimals: number; amount: bigint; messageId: number | null}): Promise<Trade> {
+export async function withdrawToken(d: TradeDeps, u: TradeUser, o: {req: string; to: string; token: string; symbol: string; decimals: number; amount: bigint; messageId: number | null}, minNonce = 0): Promise<Trade> {
   const token = o.token.toLowerCase() as Hex;
   const [have, gas] = await Promise.all([balances(d.client, u.address, token), transferGas(d.client)]);
   if (o.amount <= 0n || o.amount > have.tokens) throw new TradeError("You don't hold that many tokens.");
   if (have.core < gas) throw new TradeError("This wallet needs a little CORE for the network fee. Add about 0.1 CORE and try again.");
-  const signed = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "transfer", args: [o.to as Hex, o.amount]})}, 0, 1, undefined, MAX_TRANSFER_GAS).catch((e) => {
+  const signed = await sign(d, u, {to: token, data: encodeFunctionData({abi: tokenAbi, functionName: "transfer", args: [o.to as Hex, o.amount]})}, minNonce, 1, undefined, MAX_TRANSFER_GAS).catch((e) => {
     if (e instanceof TradeError) throw e;
     if (/revert/i.test(`${(e as {details?: string}).details ?? ""} ${(e as Error).message}`)) throw new TradeError("This token didn't allow the transfer. Nothing was sent.");
     throw e;

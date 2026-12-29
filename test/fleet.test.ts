@@ -175,7 +175,7 @@ test("distribute: from the mother wallet to the ticked ones, a number, different
     const ws = await fleet(x, 8, "0");
     x.s.core.set(ws[0], 200n * E18);
     await x.tap("t:fd");
-    assert.match(done(x), /Mother wallet: <b>Wallet 1<\/b> with (199.99|200)[\s\S]*7 wallets<\/b> \(2–8\)/);
+    assert.match(done(x), /Mother wallet: <b>Wallet 1<\/b> with (199\.9\d?|200)[\s\S]*7 wallets<\/b> \(2–8\)/);
     await x.say("50");
     assert.match(done(x), /350 CORE together[\s\S]*can share up to/);
     await x.say("9");
@@ -198,7 +198,7 @@ test("distribute: from the mother wallet to the ticked ones, a number, different
     await x.tap("t:fe50");
     assert.match(done(x), /Together: <b>14\.\d+ CORE/);
     await x.tap("t:fd2");
-    assert.match(buttons(x), /25% equal.*50% equal.*100% equal/);
+    assert.match(buttons(x), /25% equal.*50% equal.*Max equal.*Custom/);
     await x.tap("t:fe25");
     assert.match(done(x), /Together: <b>7\.\d+ CORE/);
     assert.equal(x.s.core.get(ws[1]), mine);
@@ -331,6 +331,141 @@ test("only my own wallets: another person can't see, confirm or repeat my order"
     assert.equal((await x.db.prepare("SELECT COUNT(*) AS n FROM fleet_sel WHERE user_id = '43'").first<{n: number}>())!.n, 1);
     await go(x);
     assert.equal(buys(x).length, 3);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("distribute with nothing ticked: tick on the same page, see what each gets, tap a part, confirm", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 20, "0");
+    x.s.core.set(ws[0], parseEther("1000"));
+    await x.tap("t:f-all");
+    await x.tap("t:fd");
+    assert.match(done(x), /Tick the wallets that should get CORE/);
+    assert.ok(!/equal/.test(buttons(x)) && /t:fg1\+2"/.test(buttons(x)) && !/t:fg1\+1"/.test(buttons(x)), "the mother wallet is not in the list");
+    await x.tap("t:fg1+2");
+    await x.tap("t:fg1+3");
+    assert.match(done(x), /2 wallets<\/b> \(2, 3\)[\s\S]*25% equal: (125|124\.\d+) CORE[\s\S]*Max equal/);
+    await x.tap("t:fg1-3");
+    assert.match(done(x), /1 wallet<\/b> \(2\)/);
+    await x.tap("t:fg1+all");
+    assert.match(done(x), /19 wallets<\/b> \(2–20\)/);
+    for (const row of JSON.parse(buttons(x)).inline_keyboard) assert.ok(row.length <= 8 && row.every((b: {callback_data: string}) => b.callback_data.length <= 64));
+    // One part after another: each time a new summary, nothing is sent before the yes.
+    const before = x.s.sent.length;
+    await x.tap("t:fe25:1");
+    assert.match(done(x), /Give CORE to 19 wallets\?[\s\S]*Together: <b>249\.\d+ CORE[\s\S]*Wallet 1 keeps: ≈ 750/);
+    await x.tap("t:fe50:1");
+    assert.match(done(x), /Together: <b>499\.\d+ CORE/);
+    // Custom: an amount, or a part.
+    await x.tap("t:fx1");
+    assert.match(done(x), /How much CORE\?/);
+    await x.say("10%");
+    assert.match(done(x), /Together: <b>99\.\d+ CORE/);
+    await x.tap("t:fx1");
+    await x.say("3");
+    assert.match(done(x), /Together: <b>57 CORE/);
+    await x.tap("t:fe100:1");
+    assert.match(done(x), /Together: <b>999\.\d+ CORE/);
+    assert.equal(x.s.sent.length, before);
+    await go(x);
+    for (let i = 0; i < 6 && x.s.core.get(ws[19])! === 0n; i++) await fleetCron(x.d);
+    assert.ok(ws.slice(1).every((w) => x.s.core.get(w)! > parseEther("52")), "Max reached all nineteen");
+    assert.ok(x.s.core.get(ws[0])! < E18);
+    await x.tap("t:fd");
+    assert.match(done(x), /too little CORE to share/);
+    assert.ok(!/equal/.test(buttons(x)));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("distribute with one wallet: offers to make more", async () => {
+  const x = setup();
+  try {
+    await x.say("/fleet");
+    await x.tap("t:fd");
+    assert.match(done(x), /only one wallet/);
+    assert.match(buttons(x), /t:ft5"/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("distribute a token: pick it on the page, share it equally or as typed, one transfer after another", async () => {
+  const x = setup();
+  try {
+    const ws = await fleet(x, 8, "0");
+    const t = TOKEN.slice(2).toLowerCase();
+    const OTHER = `0x${"ab".repeat(20)}`;
+    x.s.others.set(OTHER, {name: "Homer", symbol: "HOM", decimals: 6, has: new Map([[ws[0], 700_000_000n]])});
+    x.s.moved.push({token: OTHER, to: ws[0], block: x.s.head - 50});
+    // Bought here, so the bot knows it.
+    x.s.core.set(ws[0], 20n * E18);
+    await x.tap("t:f-all");
+    await x.tap("t:f+1");
+    await x.tap(pack("h", st("b", "10")));
+    await go(x);
+    x.s.tokens.set(ws[0], 8000n * E18);
+    await x.tap("t:f-all");
+    await x.tap("t:fd");
+    assert.match(buttons(x), /✓ CORE.*My tokens/);
+    await x.tap("t:fm1:0");
+    assert.match(buttons(x), /ROADSTER · 8,000/);
+    assert.match(buttons(x), /HOM · 700/, "also one sent in from outside");
+    await x.tap(`t:fd1:${t}`);
+    assert.match(done(x), /Distribute ROADSTER[\s\S]*with 8,000 ROADSTER to share[\s\S]*Tick the wallets that should get ROADSTER/);
+    await x.tap(`t:fg1+2:${t}`);
+    assert.match(done(x), /Distribute ROADSTER[\s\S]*1 wallet</, "still the token after a tick");
+    await x.tap(`t:fg1+all:${t}`);
+    assert.match(done(x), /25% equal: 285\.\d+ ROADSTER/);
+    for (const b of JSON.parse(buttons(x)).inline_keyboard.flat()) assert.ok(b.callback_data.length <= 64, b.callback_data);
+    await x.tap(`t:fe50:1:${t}`);
+    assert.match(done(x), new RegExp(`Give ROADSTER to 7 wallets\\?[^]*${TOKEN}`, "i"), "with the token's address");
+    assert.match(done(x), /Together: <b>3,999\.\d+ ROADSTER[\s\S]*Wallet 1 keeps: ≈ 4,000[\s\S]*No CORE yet in: 2–8/);
+    const core = x.s.core.get(ws[0])!;
+    await go(x);
+    assert.ok(ws.slice(1).every((w) => x.s.tokens.get(w)! > 571n * E18), "everyone got it");
+    assert.equal(x.s.core.get(FEE_WALLET)! <= E18 / 10n, true, "no fee for sharing");
+    assert.equal(x.s.core.get(ws[0]), core, "no CORE was shared");
+    assert.ok(x.texts().some((m) => /Shared 3,999\.\d+ ROADSTER|Shared 4,000 ROADSTER/.test(m)));
+    // Max gives all of it; typed amounts and parts work too.
+    await x.tap(`t:fe100:1:${t}`);
+    await go(x);
+    assert.ok(x.s.tokens.get(ws[0])! < E18);
+    x.s.tokens.set(ws[0], 1000n * E18);
+    await x.tap(`t:fx1:${t}`);
+    assert.match(done(x), /How much ROADSTER\?/);
+    await x.say("9 CORE");
+    assert.match(done(x), /You picked a token, not CORE/);
+    await x.say("70%");
+    assert.match(done(x), /Each: <b>100 ROADSTER/);
+    await x.tap(`t:fx1:${t}`);
+    await x.say("2=5 3=7.5");
+    const before = [x.s.tokens.get(ws[1])!, x.s.tokens.get(ws[2])!];
+    await go(x);
+    assert.deepEqual([x.s.tokens.get(ws[1])! - before[0], x.s.tokens.get(ws[2])! - before[1]], [5n * E18, (15n * E18) / 2n]);
+    await x.tap(`t:fx1:${t}`);
+    await x.say("500");
+    assert.match(done(x), /3,500 ROADSTER together[\s\S]*can share up to <b>98\d/);
+    // A token with six digits, found by its address.
+    await x.tap("t:fm1:0");
+    await x.say(OTHER);
+    assert.match(done(x), /Distribute HOM[\s\S]*Max equal: 100 HOM/);
+    await x.tap(`t:fe100:1:${OTHER.slice(2)}`);
+    await go(x);
+    assert.ok(ws.slice(1).every((w) => x.s.others.get(OTHER)!.has.get(w) === 100_000_000n));
+    // "Sell" under it: with the wallets that got it.
+    await x.tap(/t:fq:[0-9a-f]{8}/.exec(buttons(x))![0]);
+    assert.match(done(x), /SELL HOM with my fleet[\s\S]*7 wallets ticked: 2–8/);
+    // Without CORE for the network fees nothing starts.
+    x.s.core.set(ws[0], 0n);
+    const sent = x.s.sent.length;
+    await x.tap(`t:fe25:1:${t}`);
+    assert.match(done(x), /pays the network fee of each transfer and needs about/);
+    assert.equal(x.s.sent.length, sent);
   } finally {
     x.web.restore();
   }
