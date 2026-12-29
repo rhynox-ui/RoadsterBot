@@ -51,6 +51,11 @@ const signed = (v: number, f: (n: number) => string) => `${v < 0 ? "-" : "+"}${f
 type Btn = {text: string; callback_data?: string; url?: string};
 export type Markup = {inline_keyboard: Btn[][]};
 export const MENU_BTN: Btn = {text: "🏠 Menu", callback_data: "t:menu"};
+/** On a page: the page before. */
+export const BACK: Btn = {text: "⬅️ Back", callback_data: "t:back"};
+/** On a question or notice: the page it came from. */
+export const STEP_BACK: Btn = {text: "⬅️ Back", callback_data: "t:re"};
+export const backOnly: Markup = {inline_keyboard: [[STEP_BACK]]};
 
 export interface CardData {
   info: Info;
@@ -144,7 +149,8 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
       [...SLIPS.map((v) => to(pct(v), s.slip === v, {slip: v})), {text: SLIPS.includes(s.slip) ? "✏️" : `✓ ${pct(s.slip)}`, callback_data: pack("y", s)}],
       [{text: `${buy ? "🟢 BUY" : "🔴 SELL"} — ${s.amt ? `${s.amt}${buy ? " CORE" : "%"} ` : ""}${sym}`, callback_data: pack("g", s)}],
       [{text: "📈 Chart / Dex", url: i.memeko ? `${site}/token/${i.address}/` : `https://www.geckoterminal.com/core/tokens/${i.address}`}, {text: "🔄 Refresh", callback_data: pack("r", s)}],
-      [{text: "📊 PnL", callback_data: pack("p", s)}, ...(has ? [{text: "📤 Withdraw", callback_data: `t:wc:${i.address.toLowerCase().slice(2)}:${s.w}`}] : []), MENU_BTN],
+      [{text: "📊 PnL", callback_data: pack("p", s)}, ...(has ? [{text: "📤 Withdraw", callback_data: `t:wc:${i.address.toLowerCase().slice(2)}:${s.w}`}] : [])],
+      [BACK, MENU_BTN],
     ],
   };
 }
@@ -177,12 +183,12 @@ export const MENU: Markup = {
   ],
 };
 
-export const GROUP_BUTTONS: Markup = {inline_keyboard: [[{text: "🔔 Group bot", callback_data: "t:alerts"}, MENU_BTN]]};
+export const GROUP_BUTTONS: Markup = {inline_keyboard: [[{text: "🔔 Group bot", callback_data: "t:alerts"}], [STEP_BACK, MENU_BTN]]};
 
 export const settingsText = (slip: number, fee: number) =>
   ["⚙️ <b>Settings</b>", "", `Slippage: <b>${pct(slip)}</b>`, "How much the price may move while your trade goes through. Higher = fewer failed trades, but maybe a worse price.", ...(fee ? ["", `Bot fee: ${pct(fee)} of each buy and sell`] : [])].join("\n");
 export const settingsButtons = (slip: number): Markup => ({
-  inline_keyboard: [SLIPS.map((v) => ({text: `${v === slip ? "✓ " : ""}${pct(v)}`, callback_data: `t:sl:${v}`})), [MENU_BTN]],
+  inline_keyboard: [SLIPS.map((v) => ({text: `${v === slip ? "✓ " : ""}${pct(v)}`, callback_data: `t:sl:${v}`})), [BACK, MENU_BTN]],
 });
 
 export const HELP = [
@@ -199,11 +205,11 @@ export const HELP = [
   "⚡ Auto buy (/autobuy): off until you turn it on. Then a pasted token address is bought at once, with the setup you prepared.",
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
-  "🔑 Export key shows your wallet's key. Save it, and never share it.",
+  "🔑 Export key shows your wallet's key, or puts the keys of many wallets in one locked file. Save it, and never share it.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
 ].join("\n");
-export const HELP_BUTTONS: Markup = {inline_keyboard: [[{text: "📖 Group guide", callback_data: "h:menu"}, MENU_BTN]]};
+export const HELP_BUTTONS: Markup = {inline_keyboard: [[{text: "📖 Group guide", callback_data: "h:menu"}], [BACK, MENU_BTN]]};
 
 export const walletText = (address: string, bal: bigint, usd: number | null) =>
   [
@@ -245,7 +251,7 @@ export const walletButtons = (count: number, on: number, max: number): Markup =>
       [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
       ...(count < max ? [[{text: "➕ New wallet", callback_data: `t:wn:${count + 1}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
       [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
-      [{text: "🔄 Refresh", callback_data: "t:wal"}, MENU_BTN],
+      [{text: "🔄 Refresh", callback_data: "t:wal"}, BACK, MENU_BTN],
     ],
   };
 };
@@ -269,7 +275,7 @@ export const referText = (r: {link: string; joined: number; active: number; earn
 export const referButtons = (link: string): Markup => ({
   inline_keyboard: [
     [{text: "📤 Share my link", url: `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent("Trade any Core token in Telegram with Roadster Trade 🏎️")}`}],
-    [{text: "🔄 Refresh", callback_data: "t:ref"}, MENU_BTN],
+    [{text: "🔄 Refresh", callback_data: "t:ref"}, BACK, MENU_BTN],
   ],
 });
 export const earnedText = (sum: number, n: number) => `🎁 <b>You earned ${amount(sum)} CORE</b> from ${n === 1 ? "a trade" : `${n} trades`} by people you brought. It's in your Wallet 1.`;
@@ -329,7 +335,7 @@ export const positionsButtons = (hs: Holding[], slip: number, w: number): Markup
       const s: State = {token: h.info.address, side: "b", amt: "", slip, w};
       return [{text: `🟢 Buy ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", s)}, {text: `🔴 Sell ${h.info.symbol.slice(0, 12)}`, callback_data: pack("o", {...s, side: "s"})}];
     }),
-    [{text: "🔄 Refresh", callback_data: "t:pos"}, MENU_BTN],
+    [{text: "🔄 Refresh", callback_data: "t:pos"}, BACK, MENU_BTN],
   ],
 });
 
@@ -362,7 +368,7 @@ export function typedAmount(text: string, c: Coin): bigint | null {
 export const pickText = (from = "") => `📤 <b>Withdraw${from ? ` from ${from}` : ""}</b>\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`;
 /** `many`: a way to withdraw from more wallets than this one. */
 export const pickButtons = (cs: Coin[], w: number, many?: Btn): Markup => ({
-  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), ...(many ? [[many]] : []), [{text: "Cancel", callback_data: "t:menu"}]],
+  inline_keyboard: [...cs.map((c) => [{text: `${c.symbol.slice(0, 16)} · ${amount(n18(c.max, c.decimals))}`, callback_data: `t:wc:${c.token ? c.token.slice(2) : "core"}:${w}`}]), ...(many ? [[many]] : []), [BACK, {text: "Cancel", callback_data: "t:menu"}]],
 });
 /** Asks for an address and opens the keyboard. */
 export const PASTE = "📋 Paste the wallet address here and send it. It must be on the <b>Core</b> network and starts with 0x.";
@@ -373,7 +379,8 @@ export const withdrawText = (c: Coin, to: string, from = "") =>
 export const WITHDRAW: Markup = {
   inline_keyboard: [
     [...[25, 50, 100].map((v) => ({text: v === 100 ? "100% (Max)" : `${v}%`, callback_data: `t:wa:${v}`}))],
-    [{text: "✏️ Custom", callback_data: "t:wx"}, {text: "Cancel", callback_data: "t:menu"}],
+    [{text: "✏️ Custom", callback_data: "t:wx"}],
+    [STEP_BACK, {text: "Cancel", callback_data: "t:menu"}],
   ],
 };
 export const confirmText = (c: Coin, a: bigint, to: string, from = "") => `📤 <b>Send ${exact(a, c.decimals)} ${symOf(c)}?</b>\n${from ? `From: <b>${from}</b>\n` : ""}${c.token ? `Token: <code>${c.token}</code>\n` : ""}To: <code>${to}</code>\n\nCheck the address. This can't be undone.`;

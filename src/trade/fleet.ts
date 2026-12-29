@@ -13,6 +13,7 @@ import {tokenInfo} from "./info";
 import {tickerIn, tokenIn, type Ref} from "./route";
 import {edit, show, usdNow, type Deps} from "./screen";
 import {addWallets, clearPending, getPending, getUser, MAX_WALLETS, setPending, tradedTokens, tradeOn, ensureTradeTables, walletsOf, type Pending, type Trade, type TradeUser} from "./store";
+import {visit} from "./nav";
 import * as ui from "./ui";
 
 type Hex = `0x${string}`;
@@ -64,7 +65,7 @@ interface Item {
 /** The mother wallet unless the person picks another one for this order. */
 const MOTHER = 1;
 const FLEET_BTN = {text: "🚗 My fleet", callback_data: "t:f"};
-const say = (d: Deps, u: TradeUser, text: string, rows: any[][] = [[FLEET_BTN, ui.MENU_BTN]]) => d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: rows}});
+const say = (d: Deps, u: TradeUser, text: string, rows: any[][] = [[ui.STEP_BACK, FLEET_BTN, ui.MENU_BTN]]) => d.tg.send(u.user_id, text, {reply_markup: {inline_keyboard: rows}});
 export const count = (n: number) => `${n} wallet${n === 1 ? "" : "s"}`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const symOf = (s: string) => esc(s.slice(0, 16));
@@ -138,6 +139,7 @@ async function ticked(d: Deps, u: TradeUser): Promise<{all: Wallet[]; on: Wallet
 const backKey = (u: TradeUser) => `fleetback:${u.user_id}`;
 
 export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:f");
   const [{all, on: sel}, usd, back] = await Promise.all([ticked(d, u), usdNow(d), getMeta(d.db, backKey(u))]);
   const bal = await coreIn(d.client, all);
   const s = new Set(sel.map((w) => w.n));
@@ -163,8 +165,9 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
       [{text: "🟢 Buy", callback_data: "t:fb"}, {text: "🔴 Sell", callback_data: "t:fv"}],
       [{text: "📤 Withdraw", callback_data: "t:fs"}, {text: "🔀 Distribute CORE", callback_data: "t:fd"}],
       ...(more.length ? [more.map((n) => ({text: `➕ Make it ${n}`, callback_data: `t:ft${n}`}))] : []),
-      [{text: "⚡ Auto buy", callback_data: "t:au"}],
-      [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN],
+      [{text: "⚡ Auto buy", callback_data: "t:au"}, {text: "🔑 Export keys", callback_data: "t:kx:s"}],
+      [{text: "🔄 Refresh", callback_data: "t:f"}, {text: "👛 Wallet", callback_data: "t:wal"}],
+      [ui.BACK, ui.MENU_BTN],
     ],
   });
 }
@@ -175,6 +178,7 @@ export async function fleetHome(d: Deps, u: TradeUser, on?: any) {
 async function fleetCard(d: Deps, u: TradeUser, s: ui.State, on?: any) {
   const [info, {all, on: sel}, usd] = await Promise.all([tokenInfo(d, s.token), ticked(d, u), usdNow(d)]);
   if (!info) return void (await say(d, u, "I can't read a token at that address on Core. Check it and try again."));
+  await visit(d.db, u.user_id, ui.pack("f", s));
   const [bal, held] = await Promise.all([coreIn(d.client, sel), tokensIn(d.client, s.token, sel)]);
   const sum = (v: bigint[]) => v.reduce((a, b) => a + b, 0n);
   const buy = s.side === "b";
@@ -208,7 +212,7 @@ async function fleetCard(d: Deps, u: TradeUser, s: ui.State, on?: any) {
       [...ui.SLIPS.map((v) => ({text: `${s.slip === v ? "✓ " : ""}${ui.pct(v)}`, callback_data: pick({slip: v})})), {text: ui.SLIPS.includes(s.slip) ? "✏️" : `✓ ${ui.pct(s.slip)}`, callback_data: pick({}, "j")}],
       [{text: `🚗 Choose wallets (${sel.length} of ${all.length})`, callback_data: pick({}, "l")}],
       [{text: `${buy ? "🟢 BUY" : "🔴 SELL"} in ${count(sel.length)}`, callback_data: pick({}, "h")}],
-      [{text: "🔄 Refresh", callback_data: pick({})}, ui.MENU_BTN],
+      [{text: "🔄 Refresh", callback_data: pick({})}, ui.BACK, ui.MENU_BTN],
     ],
   };
   await show(d, u.user_id, on, lines.join("\n"), markup);
@@ -229,7 +233,7 @@ export async function fleetOp(d: Deps, u: TradeUser, op: string, s: ui.State, on
   await clearPending(d.db, Number(u.user_id));
   const ask = async (t: "fleetamt" | "fleetslip" | "fleeteach", text: string) => {
     await setPending(d.db, Number(u.user_id), {t, state: ui.pack("f", s)}, d.now);
-    await d.tg.send(u.user_id, text);
+    await d.tg.send(u.user_id, text, {reply_markup: ui.backOnly});
   };
   if (op === "l") {
     await setMeta(d.db, backKey(u), ui.pack("f", s), d.now);
@@ -266,16 +270,18 @@ async function askCoin(d: Deps, u: TradeUser, sel: Wallet[]) {
     const i = sum > 0n ? await ensureToken(d.db, d.client, t) : null;
     if (i) coins.push({text: `${(i.symbol || "TOKEN").slice(0, 16)} · ${amount(ui.n18(sum, i.decimals))}`, callback_data: `t:fn:${t.slice(2)}`});
   }
+  await visit(d.db, u.user_id, "t:fs");
   await setPending(d.db, Number(u.user_id), {t: "fleetcoin"}, d.now);
-  await say(d, u, `📤 <b>Withdraw from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`, [...coins.map((c) => [c]), [{text: "🚗 Change wallets", callback_data: "t:f"}, {text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, `📤 <b>Withdraw from ${count(sel.length)}</b> (${ranges(sel.map((w) => w.n))})\nWhat do you want to send?\n\nFor a token that isn't listed, send me its <b>address</b>.`, [...coins.map((c) => [c]), [{text: "🚗 Change wallets", callback_data: "t:f"}, ui.BACK]]);
 }
 /** 2: where to. */
 async function askTo(d: Deps, u: TradeUser, token: string) {
   const t = token ? await ensureToken(d.db, d.client, token) : ui.CORE_COIN;
   if (!t) return void (await say(d, u, "I can't read a token at that address on Core. Check it and try again."));
+  await visit(d.db, u.user_id, `t:fn:${token ? token.slice(2) : "core"}`);
   await setPending(d.db, Number(u.user_id), {t: "fleetto", token}, d.now);
   const all = await walletsOf(d.db, u.user_id);
-  await say(d, u, `📤 <b>Withdraw ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Paste any wallet address (Core network), or tap one of your own wallets to collect everything there.`, [[ui.pasteBtn("t:fp")], ...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [{text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, `📤 <b>Withdraw ${symOf(t.symbol || "TOKEN")}</b>\nWhere should it go? Paste any wallet address (Core network), or tap one of your own wallets to collect everything there.`, [[ui.pasteBtn("t:fp")], ...ui.grid(all.map((w) => ({text: `➡️ ${w.n}`, callback_data: `t:fw${w.n}`})), 5), [ui.BACK, {text: "Cancel", callback_data: "t:f"}]]);
 }
 /** 3: how much from each. */
 async function askSend(d: Deps, u: TradeUser, token: string, to: string) {
@@ -284,7 +290,7 @@ async function askSend(d: Deps, u: TradeUser, token: string, to: string) {
   await setPending(d.db, Number(u.user_id), {t: "fleetsend", token, to}, d.now);
   await say(d, u, `📤 <b>How much ${sym} from each wallet?</b>\nTo: <code>${to}</code>\n\nTap a part, or send a number like <b>5</b>. For different amounts: <code>1=20 2=15 3-6=10</code>`, [
     [25, 50, 100].map((v) => ({text: v === 100 ? "100% (Max)" : `${v}%`, callback_data: `t:fa${v}`})),
-    [{text: "Cancel", callback_data: "t:f"}],
+    [ui.STEP_BACK, {text: "Cancel", callback_data: "t:f"}],
   ]);
 }
 
@@ -293,6 +299,7 @@ async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
   const src = all.find((w) => w.n === from) ?? all[0];
   const to = sel.filter((w) => w.n !== src.n);
   const have = await maxSend(d, (await getUser(d.db, u.user_id, src.n))!);
+  await visit(d.db, u.user_id, `t:fd${src.n}`);
   await setPending(d.db, Number(u.user_id), {t: "fleetshare", from: src.n}, d.now);
   const text = [
     "🔀 <b>Distribute CORE</b>",
@@ -307,7 +314,7 @@ async function askShare(d: Deps, u: TradeUser, from: number, on?: any) {
     inline_keyboard: [
       ...(to.length ? [[25, 50, 100].map((v) => ({text: `⚖️ ${v}% equal`, callback_data: `t:fe${v}`}))] : []),
       ...(all.length > 1 ? [[{text: "◀️", callback_data: `t:fd${src.n > 1 ? src.n - 1 : all.length}`}, {text: `Mother: ${src.n}`, callback_data: `t:fd${src.n}`}, {text: "▶️", callback_data: `t:fd${src.n < all.length ? src.n + 1 : 1}`}]] : []),
-      [FLEET_BTN, ui.MENU_BTN],
+      [ui.BACK, FLEET_BTN, ui.MENU_BTN],
     ],
   });
 }
@@ -425,7 +432,7 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
   const k = crypto.randomUUID().slice(0, 8);
   await clearPending(d.db, Number(u.user_id));
   await setMeta(d.db, `fleetgo:${u.user_id}`, JSON.stringify({k, plan: p}), d.now);
-  await say(d, u, text, [[{text: "✅ Yes, go", callback_data: `t:fk:${k}`}, {text: "Cancel", callback_data: "t:f"}]]);
+  await say(d, u, text, [[{text: "✅ Yes, go", callback_data: `t:fk:${k}`}, {text: "Cancel", callback_data: "t:f"}], [ui.STEP_BACK]]);
 }
 
 /* ---------- running an order ---------- */
@@ -667,8 +674,9 @@ export async function onFleetTap(d: Deps, u: TradeUser, data: string, on: any, a
   if (go) return start(d, u, go[1]);
   await clearPending(d.db, id);
   if (f === "b" || f === "v") {
+    await visit(d.db, u.user_id, data);
     await setPending(d.db, id, {t: "fleetca", side: f === "b" ? "b" : "s"}, d.now);
-    return say(d, u, `Which token do you want to ${f === "b" ? "buy" : "sell"} with ${count(sel.length)}?\nSend me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.`, [[{text: "Cancel", callback_data: "t:f"}]]);
+    return say(d, u, `Which token do you want to ${f === "b" ? "buy" : "sell"} with ${count(sel.length)}?\nSend me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.`, [[ui.BACK, {text: "Cancel", callback_data: "t:f"}]]);
   }
   if (f === "s") return askCoin(d, u, sel);
   const mother = /^d(\d{0,2})$/.exec(f);

@@ -51,7 +51,7 @@ test("/help shows the topic menu in groups and private; buttons open pages in pl
   assert.equal(edit.body.chat_id, String(GROUP));
   assert.match(edit.body.text, /How alerts look/);
   await handleUpdate(d, {message: {message_id: 2, chat: {id: USER, type: "private"}, from: {id: USER}, text: "/help"}});
-  assert.ok(calls.filter((c) => c.method === "sendMessage").at(-1)!.body.reply_markup.inline_keyboard.length === Math.ceil(GUIDE.length / 2) + 1);
+  assert.ok(calls.filter((c) => c.method === "sendMessage").at(-1)!.body.reply_markup.inline_keyboard.length === Math.ceil(GUIDE.length / 2) + 2);
 });
 
 test("the menu has everyday commands only, every page fits a message, and normal talk gets no reply", async () => {

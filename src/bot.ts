@@ -18,6 +18,7 @@ import {guideMenu, guidePage} from "./guide";
 import type {Telegram} from "./telegram";
 import {onTradeMessage, onTradeTap, tradeOn} from "./trade";
 import {poolToken, tokenIn} from "./trade/route";
+import {visit} from "./trade/nav";
 import {clearPending} from "./trade/store";
 
 export interface Deps {
@@ -224,7 +225,7 @@ export function settingsKeyboard(w: Watch) {
       [b("🧪 Test Alert", "test"), b(w.paused ? "▶️ Resume" : "⏸ Pause", "pause")],
       [b("🗑 Remove Token", "del")],
       [{text: "➕ Add Another Token", callback_data: `c:add:${w.chat_id}`}],
-      [{text: "🔙 All tokens", callback_data: `c:list:${w.chat_id}`}],
+      [{text: "⬅️ Back", callback_data: `c:list:${w.chat_id}`}],
     ],
   };
 }
@@ -239,12 +240,17 @@ export function settingsText(w: Watch, title: string): string {
   ].join("\n");
 }
 
+const back = (data: string) => ({text: "⬅️ Back", callback_data: data});
+/** In a private chat, pages that also exist in groups get a Back button to where the person came from. */
+const withBack = <T extends {inline_keyboard: any[][]}>(d: Deps, chat: string, markup: T) => (chat.startsWith("-") ? markup : {inline_keyboard: [...markup.inline_keyboard, [back(tradeOn(d.env) ? "t:re" : "c:home")]]});
+
 async function listView(d: Deps, chatId: string) {
   const ws = await chatWatches(d.db, chatId);
   const title = await chatTitle(d, chatId);
   const rows = ws.map((w) => [{text: `${w.paused ? "⏸" : "🟢"} ${w.token === "*" ? "All memeko tokens" : `$${w.symbol}`}`, callback_data: `w:${w.id}:open`}]);
   rows.push([{text: "➕ Add Token", callback_data: `c:add:${chatId}`}]);
   if ((await chatType(d, chatId)) !== "channel") rows.push([{text: "🛡 Group protection", callback_data: `gs:${chatId}`}]);
+  rows.push([back("c:home")]);
   const text = ws.length ? `📋 <b>Tokens in ${esc(title)}</b>\nTap one to change its settings.` : `No tokens in ${esc(title)} yet.`;
   return {text, markup: {inline_keyboard: rows}};
 }
@@ -343,7 +349,7 @@ export function welcomeButtons(bot: string, trading = false) {
     ]);
   }
   rows.push([{text: "📖 How to use (guide)", callback_data: "h:menu"}]);
-  if (trading) rows.push([{text: "🏠 Trading menu", callback_data: "t:menu"}]);
+  if (trading) rows.push([back("t:back"), {text: "🏠 Trading menu", callback_data: "t:menu"}]);
   return {inline_keyboard: rows};
 }
 
@@ -829,7 +835,8 @@ async function openChat(d: Deps, userId: number, chatId: string, kind: "g" | "s"
     return;
   }
   await setSession(d, userId, {chat: chatId, step: "ca"});
-  await d.tg.send(me, CA_PROMPT(title), {reply_markup: {remove_keyboard: true}});
+  await d.tg.send(me, `✅ ${esc(title)}`, {reply_markup: {remove_keyboard: true}});
+  await d.tg.send(me, CA_PROMPT(title), {reply_markup: {inline_keyboard: [[back(`c:list:${chatId}`)]]}});
 }
 
 async function showSettings(d: Deps, to: string, w: Watch, editMessageId?: number) {
@@ -857,6 +864,7 @@ async function addFromPrivate(d: Deps, userId: number, chat: string, text: strin
 
 /** Everything for groups: add the bot, the guide, and the chat picker. */
 async function groupHome(d: Deps, me: string) {
+  if (tradeOn(d.env)) await visit(d.db, me, "t:alerts");
   await d.tg.send(me, welcomeText(), {reply_markup: welcomeButtons(await botUsername(d), tradeOn(d.env))});
   await d.tg.send(me, "Pick the group or channel to set up 👇", {reply_markup: pickKeyboard});
 }
@@ -882,17 +890,17 @@ async function onPrivate(d: Deps, m: Msg) {
   }
   if (c?.cmd === "leaderboard") {
     const v = await leaderboardView(d.db, c.args[0], d.now ?? Date.now());
-    await d.tg.send(me, v.text, {reply_markup: v.markup});
+    await d.tg.send(me, v.text, {reply_markup: withBack(d, me, v.markup)});
     return;
   }
   if (c?.cmd === "stickers") {
     const v = await stickersView(d.db);
-    await d.tg.send(me, v.text, {reply_markup: v.markup});
+    await d.tg.send(me, v.text, {reply_markup: withBack(d, me, v.markup)});
     return;
   }
   if (c?.cmd === "help") {
     const g = guideMenu();
-    await d.tg.send(me, g.text, {reply_markup: g.markup});
+    await d.tg.send(me, g.text, {reply_markup: withBack(d, me, g.markup)});
     return;
   }
   if (!s) {
@@ -949,10 +957,11 @@ async function onCallback(d: Deps, q: any) {
     const where = String(q.message?.chat?.id ?? me);
     if (hm[1] === "cmds" || hm[1] === "all") {
       await answer();
-      await d.tg.send(where, helpText(), {reply_markup: {inline_keyboard: [[{text: "🔙 Guide", callback_data: "h:menu"}]]}});
+      await d.tg.send(where, helpText(), {reply_markup: {inline_keyboard: [[back("h:menu")]]}});
       return;
     }
-    const page = hm[1] === "menu" ? guideMenu() : guidePage(hm[1]);
+    const menu = guideMenu();
+    const page = hm[1] === "menu" ? {...menu, markup: withBack(d, where, menu.markup)} : guidePage(hm[1]);
     await answer();
     if (!page) return;
     const r = msgId ? await d.tg.call("editMessageText", {chat_id: where, message_id: msgId, text: page.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: page.markup}) : {ok: false};
@@ -1026,8 +1035,14 @@ async function onCallback(d: Deps, q: any) {
     const now = d.now ?? Date.now();
     const v = lb[1] === "free" ? await freeView(d.db, Number(lb[2]), now) : await tourView(d.db, now);
     await answer();
-    if (msgId) await d.tg.call("editMessageText", {chat_id: String(q.message?.chat?.id ?? me), message_id: msgId, text: v.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: v.markup});
+    if (msgId) await d.tg.call("editMessageText", {chat_id: String(q.message?.chat?.id ?? me), message_id: msgId, text: v.text, parse_mode: "HTML", link_preview_options: {is_disabled: true}, reply_markup: withBack(d, String(q.message?.chat?.id ?? me), v.markup)});
     return;
+  }
+  if (data === "c:home") {
+    await answer();
+    await d.db.prepare("DELETE FROM meta WHERE key = ?").bind(`sess:${userId}`).run();
+    if (msgId) await d.tg.call("deleteMessage", {chat_id: me, message_id: msgId});
+    return groupHome(d, me);
   }
   const cm = /^c:(add|list):(-?\d{1,20})$/.exec(data);
   if (cm) {
@@ -1036,7 +1051,7 @@ async function onCallback(d: Deps, q: any) {
     await answer();
     if (cm[1] === "add") {
       await setSession(d, userId, {chat: chatId, step: "ca"});
-      await d.tg.send(me, CA_PROMPT(await chatTitle(d, chatId)));
+      await d.tg.send(me, CA_PROMPT(await chatTitle(d, chatId)), {reply_markup: {inline_keyboard: [[back(`c:list:${chatId}`)]]}});
     } else {
       const v = await listView(d, chatId);
       await d.tg.call("editMessageText", {chat_id: me, message_id: msgId, text: v.text, parse_mode: "HTML", reply_markup: v.markup});
@@ -1085,7 +1100,7 @@ async function onCallback(d: Deps, q: any) {
   if (act === "media" || isField(act)) {
     await answer();
     await setSession(d, userId, {chat: w.chat_id, step: act as Step, wid: w.id});
-    await d.tg.send(me, act === "media" ? MEDIA_PROMPT : FIELDS[act as FieldKey].prompt);
+    await d.tg.send(me, act === "media" ? MEDIA_PROMPT : FIELDS[act as FieldKey].prompt, {reply_markup: {inline_keyboard: [[back(`w:${w.id}:open`)]]}});
     return;
   }
   await answer();

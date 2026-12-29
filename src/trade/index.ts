@@ -13,6 +13,8 @@ import {join, referCron, referView} from "./refer";
 import * as ui from "./ui";
 import {coreIn, FLEET_OPS, fleetHome, fleetOp, isFleet, manyButton, onFleetTap, onFleetTyped, openJob} from "./fleet";
 import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} from "./auto";
+import {backTo, sendsNew, visit} from "./nav";
+import {onExportTap} from "./export";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -60,21 +62,25 @@ async function card(d: Deps, u: TradeUser, s: ui.State, fresh = false) {
 async function openCard(d: Deps, u: TradeUser, s: ui.State) {
   const c = await card(d, u, s);
   if (!c) return void (await d.tg.send(u.user_id, "I can't read a token at that address on Core. Check it and try again.", {reply_markup: ui.MENU}));
+  await visit(d.db, u.user_id, ui.pack("o", s));
   await sendCard(d, u.user_id, c.info, c.text, c.markup);
 }
 
 async function redraw(d: Deps, u: TradeUser, on: any, s: ui.State, fresh = false) {
   const c = await card(d, u, s, fresh);
   if (!c || !on?.message_id) return;
+  await visit(d.db, u.user_id, ui.pack("o", s));
   if (on.photo) await d.tg.call("editMessageCaption", {chat_id: u.user_id, message_id: on.message_id, caption: c.text, parse_mode: "HTML", reply_markup: c.markup});
   else await edit(d, u.user_id, on.message_id, c.text, c.markup);
 }
 
 async function menu(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:menu");
   const [bal, usd, name, auto] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), nameOf(d, u), autoLine(d, u)]);
   await show(d, u.user_id, on, ui.menuText(u.address, bal, usd, name, auto), ui.MENU);
 }
 async function wallet(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:wal");
   const all = await walletsOf(d.db, u.user_id);
   const [usd, bals] = await Promise.all([usdNow(d), coreIn(d.client, all)]);
   const text = all.length > 1 ? ui.walletsText(all.map((w, i) => ({...w, bal: bals[i]})), u.n, usd) : ui.walletText(u.address, bals[0], usd);
@@ -82,6 +88,7 @@ async function wallet(d: Deps, u: TradeUser, on?: any) {
 }
 
 async function refer(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:ref");
   const v = await referView(d, u.user_id);
   await show(d, u.user_id, on, v.text, v.markup);
 }
@@ -95,6 +102,7 @@ async function heldTokens(d: Deps, u: TradeUser): Promise<{t: string; n: bigint}
 }
 
 async function positions(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:pos");
   const [bal, usd, have] = await Promise.all([d.client.getBalance({address: u.address}), usdNow(d), heldTokens(d, u)]);
   const hs = await Promise.all(
     have.map(async ({t, n}): Promise<ui.Holding | null> => {
@@ -143,7 +151,7 @@ async function run(d: Deps, u: TradeUser, req: string, side: Trade["side"], star
         console.log("trade", side, String((e as Error)?.message ?? e).slice(0, 200));
         await d.db.prepare("UPDATE trades SET status = 'failed' WHERE req = ? AND status = 'new'").bind(req).run();
         const text = `❌ ${plainError(e)}`;
-        if (id) await edit(d, u.user_id, id, text, {inline_keyboard: [[ui.MENU_BTN]]});
+        if (id) await edit(d, u.user_id, id, text, {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]});
         else await d.tg.send(u.user_id, text);
         return false;
       }
@@ -182,7 +190,7 @@ async function findToken(d: Deps, u: TradeUser, ref: Ref): Promise<string | null
     const me = u.user_id;
     const hits = await searchMemeko(d.db, ref.ticker);
     if (hits.length === 1) return hits[0].address;
-    if (!hits.length) await d.tg.send(me, `No memeko token is called $${esc(ref.ticker)}. Paste its address instead.`, {reply_markup: {inline_keyboard: [[ui.MENU_BTN]]}});
+    if (!hits.length) await d.tg.send(me, `No memeko token is called $${esc(ref.ticker)}. Paste its address instead.`, {reply_markup: {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]}});
     else
       await d.tg.send(me, `More than one token is called $${esc(ref.ticker)}. Which one?`, {
         reply_markup: {inline_keyboard: [...hits.slice(0, 8).map((h) => [{text: `${h.name.slice(0, 24)} · ${h.address.slice(0, 6)}…${h.address.slice(-4)}`, callback_data: ui.pack("o", {token: h.address, side: "b", amt: "", slip: 500, w: u.n})}]), [ui.MENU_BTN]]},
@@ -274,9 +282,10 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
 
 /** Asks for the private key of a wallet to add. */
 async function askKey(d: Deps, u: TradeUser) {
-  if ((await walletsOf(d.db, u.user_id)).length >= MAX_WALLETS) return void (await d.tg.send(u.user_id, `You already have ${MAX_WALLETS} wallets, the most there can be.`, {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN]]}}));
+  if ((await walletsOf(d.db, u.user_id)).length >= MAX_WALLETS) return void (await d.tg.send(u.user_id, `You already have ${MAX_WALLETS} wallets, the most there can be.`, {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, ui.STEP_BACK, ui.MENU_BTN]]}}));
+  await visit(d.db, u.user_id, "t:wi");
   await setPending(d.db, Number(u.user_id), {t: "key"}, d.now);
-  await d.tg.send(u.user_id, ui.IMPORT, {reply_markup: {inline_keyboard: [[{text: "Cancel", callback_data: "t:wal"}]]}});
+  await d.tg.send(u.user_id, ui.IMPORT, {reply_markup: {inline_keyboard: [[ui.BACK, {text: "Cancel", callback_data: "t:wal"}]]}});
 }
 
 /** The answer to askKey. Whatever was sent is deleted from the chat first: a key with a typo is still nearly a key. */
@@ -287,7 +296,7 @@ async function onKey(d: Deps, u: TradeUser, m: any, text: string) {
   if (!key) {
     const words = text.split(/\s+/).length;
     const why = words >= 12 && words <= 24 ? "That looks like a recovery phrase. It opens <b>all</b> your wallets, so never send it to anyone, also not to me. I need the <b>private key</b> of one wallet." : isAddress(text) ? "That is the wallet's address. I need its <b>private key</b>." : "That isn't a private key. It has 64 letters and numbers, sometimes with 0x in front.";
-    return void (await d.tg.send(u.user_id, `${why}${left}\n\nSend it here, or tap Cancel.`, {reply_markup: {inline_keyboard: [[{text: "Cancel", callback_data: "t:wal"}]]}}));
+    return void (await d.tg.send(u.user_id, `${why}${left}\n\nSend it here, or tap Cancel.`, {reply_markup: {inline_keyboard: [[ui.BACK, {text: "Cancel", callback_data: "t:wal"}]]}}));
   }
   await clearPending(d.db, Number(u.user_id));
   const r = await importWallet(d.db, d.env, Number(u.user_id), key, d.now);
@@ -318,6 +327,7 @@ const needCoin = async (d: Deps, u: TradeUser, token?: string) => {
 async function askWithdraw(d: Deps, u: TradeUser) {
   const [core, held] = await Promise.all([needCoin(d, u), heldTokens(d, u)]);
   const tokens = (await Promise.all(held.map((h) => coinOf(d, u, h.t).catch(() => null)))).filter((c): c is ui.Coin => c !== null);
+  await visit(d.db, u.user_id, "t:wd");
   await setPending(d.db, Number(u.user_id), {t: "wtoken", w: u.n}, d.now);
   await d.tg.send(u.user_id, ui.pickText(await nameOf(d, u)), {reply_markup: ui.pickButtons([core, ...tokens], u.n, await manyButton(d, u))});
 }
@@ -325,12 +335,13 @@ async function askWithdraw(d: Deps, u: TradeUser) {
 /** 2. Where to. */
 async function askTo(d: Deps, u: TradeUser, token?: string) {
   const c = await needCoin(d, u, token);
-  if (c.max <= 0n) return void (await d.tg.send(u.user_id, `This wallet has no ${esc(c.symbol.slice(0, 16))} to send.`, {reply_markup: {inline_keyboard: [[{text: "📤 Withdraw", callback_data: "t:wd"}, ui.MENU_BTN]]}}));
-  if (token && (await d.client.getBalance({address: u.address})) < (await transferGas(d.client))) return void (await d.tg.send(u.user_id, "This wallet needs a little CORE for the network fee. Add about 0.1 CORE, then try again.", {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, ui.MENU_BTN]]}}));
+  if (c.max <= 0n) return void (await d.tg.send(u.user_id, `This wallet has no ${esc(c.symbol.slice(0, 16))} to send.`, {reply_markup: {inline_keyboard: [[{text: "📤 Withdraw", callback_data: "t:wd"}, ui.STEP_BACK, ui.MENU_BTN]]}}));
+  if (token && (await d.client.getBalance({address: u.address})) < (await transferGas(d.client))) return void (await d.tg.send(u.user_id, "This wallet needs a little CORE for the network fee. Add about 0.1 CORE, then try again.", {reply_markup: {inline_keyboard: [[{text: "👛 Wallet", callback_data: "t:wal"}, ui.STEP_BACK, ui.MENU_BTN]]}}));
+  await visit(d.db, u.user_id, `t:wc:${token ? token.toLowerCase().slice(2) : "core"}:${u.n}`);
   await setPending(d.db, Number(u.user_id), {t: "to", ...(token ? {token} : {}), w: u.n}, d.now);
   const all = await walletsOf(d.db, u.user_id);
   const mine = all.filter((w) => w.n !== u.n).map((w) => ({text: `➡️ My ${ui.walletName(w.n)}`, callback_data: `t:to:${w.n}`}));
-  await d.tg.send(u.user_id, `📤 <b>Withdraw ${esc(c.symbol.slice(0, 16))}</b>${mine.length ? ` from ${ui.walletName(u.n)}` : ""}\nSend me the address it should go to (Core network)${mine.length ? ", or pick one of your wallets" : ""}.`, {reply_markup: {inline_keyboard: [[ui.pasteBtn("t:tp")], ...(mine.length > 4 ? ui.grid(mine.map((b) => ({...b, text: b.text.replace("My Wallet ", "")})), 5) : ui.grid(mine, 2)), [{text: "Cancel", callback_data: "t:menu"}]]}});
+  await d.tg.send(u.user_id, `📤 <b>Withdraw ${esc(c.symbol.slice(0, 16))}</b>${mine.length ? ` from ${ui.walletName(u.n)}` : ""}\nSend me the address it should go to (Core network)${mine.length ? ", or pick one of your wallets" : ""}.`, {reply_markup: {inline_keyboard: [[ui.pasteBtn("t:tp")], ...(mine.length > 4 ? ui.grid(mine.map((b) => ({...b, text: b.text.replace("My Wallet ", "")})), 5) : ui.grid(mine, 2)), [ui.BACK, {text: "Cancel", callback_data: "t:menu"}]]}});
 }
 
 /** 4. Are you sure. (3, how much, is in onTyped.) */
@@ -338,7 +349,7 @@ async function askConfirm(d: Deps, u: TradeUser, to: string, c: ui.Coin, a: bigi
   if (a <= 0n || a > c.max) return void (await d.tg.send(u.user_id, `You can send up to ${ui.exact(c.max, c.decimals)} ${esc(c.symbol.slice(0, 16))}. Send a smaller number.`));
   const k = crypto.randomUUID().slice(0, 8);
   await setPending(d.db, Number(u.user_id), {t: "wok", to, amount: String(a), ...(c.token ? {token: c.token} : {}), w: u.n, k}, d.now);
-  await d.tg.send(u.user_id, ui.confirmText(c, a, to, await nameOf(d, u)), {reply_markup: {inline_keyboard: [[{text: "✅ Yes, send it", callback_data: `t:wok:${k}`}, {text: "Cancel", callback_data: "t:menu"}]]}});
+  await d.tg.send(u.user_id, ui.confirmText(c, a, to, await nameOf(d, u)), {reply_markup: {inline_keyboard: [[{text: "✅ Yes, send it", callback_data: `t:wok:${k}`}, {text: "Cancel", callback_data: "t:menu"}], [ui.STEP_BACK]]}});
 }
 
 async function onTyped(d: Deps, active: TradeUser, text: string, p: NonNullable<Awaited<ReturnType<typeof getPending>>>) {
@@ -409,7 +420,13 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
   // Only the owner, only in their own private chat.
   if (!id || String(q.message?.chat?.id ?? "") !== me) return void (await answer("Open a private chat with me to trade."));
   if (!tradeOn(d.env)) return void (await answer("Trading is not on right now."));
-  const data: string = q.data;
+  let data: string = q.data;
+  if (data === "t:back" || data === "t:re") {
+    data = await backTo(d.db, me, data === "t:re").catch(() => "t:menu");
+    await clearPending(d.db, id).catch(() => undefined);
+    // A page that sends a message of its own takes the place of this one.
+    if (sendsNew(data) && q.message?.message_id) await d.tg.call("deleteMessage", {chat_id: me, message_id: q.message.message_id});
+  }
   if (data === "t:alerts") {
     await answer();
     await closeQuestions(d, id);
@@ -448,14 +465,14 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       if (op === "r") return redraw(d, u, on, s, true);
       if (op === "x" || op === "y") {
         await setPending(d.db, id, {t: op === "x" ? "amount" : "slippage", state: ui.pack("c", s)}, d.now);
-        return void (await d.tg.send(me, op === "y" ? "Send your slippage in %, like <b>3</b>." : s.side === "b" ? "Send how much <b>CORE</b> to spend, like <b>250</b>." : "Send how much of it to sell in %, like <b>30</b>."));
+        return void (await d.tg.send(me, op === "y" ? "Send your slippage in %, like <b>3</b>." : s.side === "b" ? "Send how much <b>CORE</b> to spend, like <b>250</b>." : "Send how much of it to sell in %, like <b>30</b>.", {reply_markup: ui.backOnly}));
       }
       if (op === "p") {
         const [t, pos, bal, usd] = await Promise.all([ensureToken(d.db, d.client, s.token), positionOf(d.db, me, u.n, s.token), balances(d.client, u.address, s.token), usdNow(d)]);
         if (!t) return;
         const w = bal.tokens > 0n ? await quote(d, "sell", s.token, bal.tokens).catch(() => null) : null;
         const text = ui.pnlText(t, pos, w?.out ?? null, bal.tokens, usd);
-        const markup = {inline_keyboard: [[{text: "↩️ Back", callback_data: ui.pack("r", s)}, ui.MENU_BTN]]};
+        const markup = {inline_keyboard: [[{text: "⬅️ Back", callback_data: ui.pack("r", s)}, ui.MENU_BTN]]};
         // Stays on the same card, so the logo stays too.
         if (on.photo) await d.tg.call("editMessageCaption", {chat_id: me, message_id: on.message_id, caption: text, parse_mode: "HTML", reply_markup: markup});
         else await edit(d, me, on.message_id, text, markup);
@@ -463,6 +480,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       return;
     }
     const u = active;
+    if (/^t:k[xzc]:/.test(data)) return onExportTap(d, u, data, on, answer);
     if (data.startsWith("t:au")) return onAutoTap(d, u, data, on, answer);
     if (data.startsWith("t:f")) return onFleetTap(d, u, data, on, answer);
     const wa = /^t:wa:(25|50|100)$/.exec(data);
@@ -478,7 +496,8 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       return;
     }
     await answer();
-    if (data === "t:key") return show(d, me, on, `🔑 <b>Show your private key?</b>${(await nameOf(d, u)) && ` · ${ui.walletName(u.n)}`}\nAnyone who sees it can take your coins. Make sure nobody is looking at your screen.`, {inline_keyboard: [[{text: "Yes, show it", callback_data: `t:key2:${u.n}`}, {text: "Cancel", callback_data: "t:wal"}]]});
+    if (data === "t:key") await visit(d.db, me, "t:key");
+    if (data === "t:key") return show(d, me, on, `🔑 <b>Show your private key?</b>${(await nameOf(d, u)) && ` · ${ui.walletName(u.n)}`}\nAnyone who sees it can take your coins. Make sure nobody is looking at your screen.`, {inline_keyboard: [[{text: "Yes, show it", callback_data: `t:key2:${u.n}`}, {text: "Cancel", callback_data: "t:wal"}], ...((await walletsOf(d.db, me)).length > 1 ? [[{text: "📁 All my wallets in one file", callback_data: "t:kx:a"}]] : []), [ui.BACK, ui.MENU_BTN]]});
     const wok = /^t:wok(?::([0-9a-f]{8}))?$/.exec(data);
     if (wok) {
       const w = await getPending(d.db, id, d.now);
@@ -501,7 +520,7 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       const c = await needCoin(d, from, w.token);
       if (wa) return askConfirm(d, from, w.to, c, (c.max * BigInt(wa[1])) / 100n);
       await setPending(d.db, id, {t: "wamount", to: w.to, ...(w.token ? {token: w.token} : {}), w: from.n}, d.now);
-      return void (await d.tg.send(me, `Send how much <b>${esc(c.symbol.slice(0, 16))}</b>, like <b>250</b>, or a part like <b>30%</b>.`));
+      return void (await d.tg.send(me, `Send how much <b>${esc(c.symbol.slice(0, 16))}</b>, like <b>250</b>, or a part like <b>30%</b>.`, {reply_markup: ui.backOnly}));
     }
     const wc = /^t:wc:(core|[0-9a-f]{40}):([1-9]\d?)$/.exec(data);
     if (wc) return askTo(d, await walletN(d, u, Number(wc[2])), wc[1] === "core" ? undefined : `0x${wc[1]}`);
@@ -523,11 +542,13 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       u.slippage = Number(sl[1]);
       await d.db.prepare("UPDATE trade_users SET slippage = ? WHERE user_id = ?").bind(u.slippage, me).run();
     }
+    if (sl || data === "t:set" || data === "t:help") await visit(d.db, me, sl ? "t:set" : data);
     if (sl || data === "t:set") return show(d, me, on, ui.settingsText(u.slippage, Number(feeBps(d.env))), ui.settingsButtons(u.slippage));
     if (data === "t:help") return show(d, me, on, ui.HELP, ui.HELP_BUTTONS);
     if (data === "t:buy") {
+      await visit(d.db, me, "t:buy");
       await setPending(d.db, id, {t: "ca"}, d.now);
-      return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>."));
+      return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.", {reply_markup: {inline_keyboard: [[ui.BACK, ui.MENU_BTN]]}}));
     }
     if (data === "t:ref") return refer(d, u, on);
     if (data === "t:pos") return positions(d, u, on);
@@ -555,7 +576,7 @@ async function guarded(d: Deps, me: string, f: () => Promise<unknown>): Promise<
     await f();
   } catch (e) {
     console.log("trade", String((e as Error)?.stack ?? e).slice(0, 500));
-    await d.tg.send(me, `❌ ${plainError(e)}`, {reply_markup: {inline_keyboard: [[ui.MENU_BTN]]}});
+    await d.tg.send(me, `❌ ${plainError(e)}`, {reply_markup: {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]}});
   }
   return true;
 }

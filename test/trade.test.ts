@@ -835,7 +835,7 @@ test("withdraw a token: pick it, address, 25 / 50 / 100% (Max) / custom, exact y
     for (const bad of ["hello", w, TOKEN]) await x.say(bad);
     await x.say(OUT);
     assert.match(x.texts().at(-1)!, /up to <b>98,010 ROADSTER/);
-    assert.deepEqual(x.calls.at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ["25%", "50%", "100% (Max)", "✏️ Custom", "Cancel"]);
+    assert.deepEqual(x.calls.at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text), ["25%", "50%", "100% (Max)", "✏️ Custom", "⬅️ Back", "Cancel"]);
     await x.tap("t:wa:25");
     assert.match(x.texts().at(-1)!, /Send 24,502\.5 ROADSTER\?/);
     const sent = x.s.sent.length;

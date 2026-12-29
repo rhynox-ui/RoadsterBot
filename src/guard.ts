@@ -775,7 +775,7 @@ export function guardKeyboard(chatId: string, s: GroupSettings) {
     rows.push(TOGGLE_KEYS.slice(i, i + 2).map(([k, label]) => b(k, `${s[k] ? "✅" : "❌"} ${label}`)));
   }
   rows.push([b("flood", `🌊 Flood ${s.flood ? `${s.flood}/10s` : "off"}`), b("warn", `⚠️ ${s.warnLimit} warns → ${s.warnAction}`)]);
-  rows.push([{text: "🔙 Back", callback_data: `c:list:${chatId}`}]);
+  rows.push([{text: "⬅️ Back", callback_data: `c:list:${chatId}`}]);
   return {inline_keyboard: rows};
 }
 

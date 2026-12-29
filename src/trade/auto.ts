@@ -9,6 +9,7 @@ import {confirm, count, ranges, readEach} from "./fleet";
 import {show, usdNow, type Deps} from "./screen";
 import {clearPending, setPending, walletsOf, type Pending, type TradeUser} from "./store";
 import {money} from "../format";
+import {visit} from "./nav";
 import * as ui from "./ui";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -55,6 +56,7 @@ export async function autoLine(d: Deps, u: TradeUser): Promise<string> {
 }
 
 export async function autoScreen(d: Deps, u: TradeUser, on?: any) {
+  await visit(d.db, u.user_id, "t:au");
   const [s, all, usd] = [await setupOf(d, u), await walletsOf(d.db, u.user_id), await usdNow(d)];
   const have = all.map((w) => w.n);
   const items = lines(s, have);
@@ -83,7 +85,7 @@ export async function autoScreen(d: Deps, u: TradeUser, on?: any) {
       ...(s.own || all.length < 2
         ? []
         : [...ui.grid(have.map((n) => ({text: `${picked.includes(n) ? "✅ " : ""}${n}`, callback_data: `t:au${picked.includes(n) ? "-" : "+"}${n}`})), 5), [{text: "✅ Select all", callback_data: "t:au+all"}, {text: "✖️ Clear", callback_data: "t:au-all"}]]),
-      [{text: "🚗 My fleet", callback_data: "t:f"}, ui.MENU_BTN],
+      [{text: "🚗 My fleet", callback_data: "t:f"}, ui.BACK, ui.MENU_BTN],
     ],
   });
 }
@@ -98,7 +100,7 @@ export async function onAutoTap(d: Deps, u: TradeUser, data: string, on: any, an
   await clearPending(d.db, id);
   const ask = async (t: "autoamt" | "autoeach" | "autoslip", text: string) => {
     await setPending(d.db, id, {t}, d.now);
-    await d.tg.send(u.user_id, text);
+    await d.tg.send(u.user_id, text, {reply_markup: ui.backOnly});
   };
   if (f === "c") return ask("autoamt", "Send how much <b>CORE</b> each wallet spends, like <b>1.5</b>.");
   if (f === "e") return ask("autoeach", OWN);

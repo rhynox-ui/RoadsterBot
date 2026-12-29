@@ -271,7 +271,7 @@ export function guidePage(key: string): {text: string; markup: {inline_keyboard:
   const p = byKey.get(key);
   if (!p) return null;
   const i = GUIDE.indexOf(p);
-  const nav = [{text: "🔙 Menu", callback_data: "h:menu"}];
+  const nav = [{text: "⬅️ Back", callback_data: "h:menu"}];
   if (i < GUIDE.length - 1) nav.push({text: `${GUIDE[i + 1].button} ›`, callback_data: `h:${GUIDE[i + 1].key}`});
   return {text: `<b>${p.title}</b>\n\n${p.lines.join("\n")}`, markup: {inline_keyboard: [nav]}};
 }
