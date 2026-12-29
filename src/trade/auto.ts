@@ -47,12 +47,14 @@ function lines(s: Setup, have: number[]): {n: number; amt: string}[] {
 }
 const total = (items: {amt: string}[]) => items.reduce((a, i) => a + parseEther(i.amt), 0n);
 
-/** For the menu: "" when it is off. */
-export async function autoLine(d: Deps, u: TradeUser): Promise<string> {
-  const s = await d.db.prepare("SELECT * FROM auto_buy WHERE user_id = ? AND active = 1").bind(u.user_id).first<Setup>();
-  if (!s) return "";
-  const items = lines(s, (await walletsOf(d.db, u.user_id)).map((w) => w.n));
-  return `⚡ Auto buy is <b>ON</b>: a pasted address buys at once, ${ui.core(total(items))} in ${count(items.length)}`;
+/** For the menu: on or off, and what one paste may spend ("" = nothing picked yet). */
+export async function autoLine(d: Deps, u: TradeUser): Promise<{on: boolean; spend: string}> {
+  const s = await d.db.prepare("SELECT * FROM auto_buy WHERE user_id = ?").bind(u.user_id).first<Setup>();
+  const items = s ? lines(s, (await walletsOf(d.db, u.user_id)).map((w) => w.n)) : [];
+  if (!s || !items.length) return {on: !!s?.active, spend: ""};
+  const sum = ui.core(total(items));
+  const what = items.length === 1 ? `<b>${sum}</b>` : new Set(items.map((i) => i.amt)).size === 1 ? `${ui.core(parseEther(items[0].amt))} × ${count(items.length)} = <b>${sum}</b>` : `<b>${sum}</b> in ${count(items.length)}`;
+  return {on: !!s.active, spend: s.active ? `⚡ One paste buys for ${what}` : `⚡ When on, one paste buys for ${what}`};
 }
 
 export async function autoScreen(d: Deps, u: TradeUser, on?: any) {

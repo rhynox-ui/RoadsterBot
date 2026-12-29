@@ -155,9 +155,10 @@ export function cardButtons(i: Info, s: State, site: string, has: boolean, walle
   };
 }
 
-export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = "", total: {n: number; bal: bigint} | null = null) =>
+export const menuText = (address: string, bal: bigint, usd: number | null, name = "", auto = {on: false, spend: ""}, total: {n: number; bal: bigint} | null = null) =>
   [
-    `🏎️ <b>Roadster Trade</b> · Auto buy ${auto ? "🟢 ON" : "🔴 OFF"}`,
+    `🏎️ <b>Roadster Trade</b> · Auto buy ${auto.on ? "🟢 ON" : "🔴 OFF"}`,
+    ...(auto.spend ? [auto.spend, ""] : []),
     "The fastest way to trade <b>any Core token</b> from Telegram. memeko launches, ArcherSwap and the other Core exchanges, in one tap.",
     "",
     "• Send a <b>token address</b>, memeko link or $TICKER to pull up a buy card",
@@ -166,7 +167,6 @@ export const menuText = (address: string, bal: bigint, usd: number | null, name 
     `👛 ${name || "Balance"}: <b>${core(bal)}</b>${usdOf(usd ? n18(bal) * usd : null)}`,
     `<code>${address}</code>`,
     ...(total ? ["", `💰 Total in your ${total.n} wallets: <b>${core(total.bal)}</b>${usdOf(usd ? n18(total.bal) * usd : null)}`] : []),
-    ...(auto ? ["", auto] : []),
     "",
     "Tap a button below. 👇",
   ].join("\n");

@@ -29,7 +29,7 @@ test("off until turned on; then a pasted address buys in every chosen wallet, wi
   const x = setup();
   try {
     await x.say("/start");
-    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🔴 OFF/.test(t)));
+    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🔴 OFF\nThe fastest/.test(t)), "nothing picked, no amount");
     await x.say("/autobuy");
     assert.match(x.texts().at(-1)!, /Auto buy: OFF 🔴/);
     await x.tap("t:auon");
@@ -47,7 +47,7 @@ test("off until turned on; then a pasted address buys in every chosen wallet, wi
     assert.equal(x.texts().filter((t) => /Bought[\s\S]*Spent: 30 CORE[\s\S]*20 of 20/.test(t)).length, 1);
     assert.ok(!x.calls.some((c) => /t:fk:/.test(JSON.stringify(c.body))), "nothing to confirm");
     await x.say("/start");
-    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🟢 ON[\s\S]*Auto buy is <b>ON<\/b>[\s\S]*30 CORE in 20 wallets/.test(t)));
+    assert.ok(x.texts().some((t) => /Roadster Trade<\/b> · Auto buy 🟢 ON\n⚡ One paste buys for 1\.50* CORE × 20 wallets = <b>30 CORE<\/b>/.test(t)));
     // Sell under the result: with the wallets that bought.
     const sell = /t:fq:[0-9a-f]{8}/.exec(x.calls.map((c) => JSON.stringify(c.body.reply_markup ?? "")).join(""))![0];
     await x.tap("t:f-all");
@@ -55,7 +55,16 @@ test("off until turned on; then a pasted address buys in every chosen wallet, wi
     assert.match(x.texts().at(-1)!, /SELL ROADSTER with my fleet[\s\S]*20 wallets ticked/);
     await x.tap("t:auoff");
     await x.tap("t:menu");
-    assert.match(x.texts().at(-1)!, /Auto buy 🔴 OFF/);
+    assert.match(x.texts().at(-1)!, /Auto buy 🔴 OFF\n⚡ When on, one paste buys for 1\.50* CORE × 20 wallets = <b>30 CORE</);
+    // Its own amount per wallet, and one wallet only.
+    await x.tap("t:aue");
+    await x.say("1=2 2-3=5");
+    await x.tap("t:menu");
+    assert.match(x.texts().at(-1)!, /buys for <b>12 CORE<\/b> in 3 wallets/);
+    await x.tap("t:aue");
+    await x.say("1=2");
+    await x.tap("t:menu");
+    assert.match(x.texts().at(-1)!, /buys for <b>2 CORE<\/b>\n/);
     await later(x);
     await x.say(TOKEN);
     assert.equal(buys(x).length, 20);
