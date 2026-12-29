@@ -22,7 +22,7 @@ test("every page has Back, and it opens the page before", async () => {
     await x.say("/start");
     await x.tap("t:ft5");
     await x.tap("t:f+all");
-    for (const p of ["t:pos", "t:wal", "t:set", "t:ref", "t:help", "t:au", "t:f", "t:key", "t:buy", "t:wi", "t:wd", "t:wl:0:1", "t:fl:0", "t:fs", "t:fb", "t:fv", "t:fd", "t:fn:core", "t:kx:a", "t:d", "t:da", "t:dl", "t:wc:core:1", "t:alerts", "t:auw", "t:auc"]) {
+    for (const p of ["t:pos", "t:wal", "t:set", "t:ref", "t:help", "t:au", "t:f", "t:key", "t:buy", "t:wi", "t:wd", "t:wl:0:1", "t:fl:0", "t:fs", "t:fb", "t:fv", "t:fd", "t:fn:core", "t:kx:a", "t:d", "t:da", "t:dw", "t:dl", "t:wc:core:1", "t:alerts", "t:auw", "t:auc"]) {
       await x.tap("t:menu");
       const home = text(x);
       await x.tap(p);

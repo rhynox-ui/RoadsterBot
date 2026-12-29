@@ -271,6 +271,14 @@ export async function addWallets(db: D1Database, env: Env, id: number, total: nu
   return (await db.batch(rows)).reduce((a, r) => a + (r.meta?.changes ?? 0), 0);
 }
 
+/** A key and address for a wallet that is saved together with something else. */
+export async function freshWallet(db: D1Database, env: Env): Promise<{address: `0x${string}`; enc: string}> {
+  await checkSecret(db, env);
+  const key = generatePrivateKey();
+  const address = privateKeyToAccount(key).address;
+  return {address, enc: encryptKey(secretOf(env), key, address)};
+}
+
 async function saveWallet(db: D1Database, env: Env, id: number, n: number, key: `0x${string}`, now: number): Promise<boolean> {
   await checkSecret(db, env);
   const address = privateKeyToAccount(key).address;
@@ -311,7 +319,7 @@ export const useWallet = (db: D1Database, id: number, n: number) => db.prepare("
 
 /** The wallet the person trades with, made on first use. Two taps at once still give one wallet. */
 export async function userWallet(db: D1Database, env: Env, id: number, now = Date.now()): Promise<TradeUser> {
-  // A choice that points nowhere can't lock anybody out: wallet 1 is always there.
+  // A choice that points nowhere can't lock anybody out: there is always a wallet 1.
   const have = (await getUser(db, id)) ?? (await getUser(db, id, 1));
   if (have) return have;
   await checkSecret(db, env);

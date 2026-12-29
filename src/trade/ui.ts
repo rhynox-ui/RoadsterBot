@@ -206,7 +206,7 @@ export const HELP = [
   "👛 Wallet → 📥 Import wallet: use a wallet you already have.",
   "🎁 Refer & earn (/referral): bring friends and get paid for every trade they make.",
   "🔑 Export key shows your wallet's key, or puts the keys of many wallets in one locked file. Save it, and never share it.",
-  "🗑 Delete wallet removes one wallet or your whole fleet. Wallet 1 stays, and you can undo it for 30 days.",
+  "🗑 Delete wallet removes one wallet or your whole fleet. You can undo it for 30 days. If you delete Wallet 1, you get a new one in its place.",
   "",
   "Using me in a group? Open the group guide for alerts, raids and protection.",
 ].join("\n");
@@ -253,7 +253,7 @@ export const walletButtons = (ns: number[], on: number, next: number | undefined
       [{text: "🚗 My fleet: many wallets at once", callback_data: "t:f"}],
       ...(next ? [[{text: "➕ New wallet", callback_data: `t:wn:${next}`}, {text: "📥 Import wallet", callback_data: "t:wi"}]] : []),
       [{text: "📤 Withdraw", callback_data: "t:wd"}, {text: "🔑 Export key", callback_data: "t:key"}],
-      ...(count > 1 || gone ? [[{text: "🗑 Delete wallet", callback_data: "t:d"}]] : []),
+      [{text: "🗑 Delete wallet", callback_data: "t:d"}],
       [{text: "🔄 Refresh", callback_data: "t:wal"}, BACK, MENU_BTN],
     ],
   };

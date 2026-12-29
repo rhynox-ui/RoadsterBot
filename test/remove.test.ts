@@ -38,7 +38,7 @@ test("delete one wallet: asks first, once, then it can come back with the same k
     await x.tap("t:wal");
     assert.match(buttons(x), /Delete wallet/);
     await x.tap("t:d");
-    assert.ok(!/t:dn:1"/.test(buttons(x)), "wallet 1 is not on the list");
+    assert.match(buttons(x), /t:dn:1"/, "wallet 1 too");
     await x.tap("t:dn:3");
     assert.match(last(x), /Delete 1 wallet\?/);
     assert.ok(last(x).includes(before[2].address));
@@ -108,14 +108,12 @@ test("whole fleet: wallets with coins stay, also when coins come in after the qu
   }
 });
 
-test("ticked ones; auto buy and ticks forget a deleted wallet; wallet 1, groups and other people can't", async () => {
+test("ticked ones; auto buy and ticks forget a deleted wallet; groups and other people can't", async () => {
   const x = await make(4);
   try {
-    await x.tap("t:f+1");
+    await x.tap("t:f-all");
     await x.tap("t:ds");
-    assert.match(alertText(x), /Wallet 1 always stays/);
-    await x.tap("t:dn:1");
-    assert.match(alertText(x), /Wallet 1 always stays/);
+    assert.match(alertText(x), /Tick the wallets first/);
     await x.tap("t:f+2");
     await x.tap("t:f+3");
     await x.tap("t:au");
@@ -132,7 +130,7 @@ test("ticked ones; auto buy and ticks forget a deleted wallet; wallet 1, groups 
     assert.deepEqual(await ns(x), [1, 4]);
     assert.match(last(x), /Auto buy is off now/);
     assert.deepEqual({...(await x.db.prepare("SELECT active, own, wallets FROM auto_buy WHERE user_id = ?").bind(String(USER)).first())!}, {active: 0, own: "", wallets: 0});
-    assert.deepEqual((await x.db.prepare("SELECT n FROM fleet_sel WHERE user_id = ?").bind(String(USER)).all<{n: number}>()).results!.map((r) => r.n), [1]);
+    assert.deepEqual((await x.db.prepare("SELECT n FROM fleet_sel WHERE user_id = ?").bind(String(USER)).all<{n: number}>()).results!.map((r) => r.n), []);
   } finally {
     x.web.restore();
   }
@@ -152,7 +150,7 @@ test("nothing is deleted while an order runs or when balances can't be read; key
     const real = x.d.client.multicall;
     x.d.client.multicall = async (q: any) => (q.contracts[0].functionName === "balanceOf" ? q.contracts.map(() => ({status: "failure"})) : real(q));
     await x.tap(k);
-    assert.match(last(x), /nothing was deleted/);
+    assert.match(last(x), /nothing was changed/);
     assert.deepEqual(await ns(x), [1, 2, 3]);
     x.d.client.multicall = real;
     await x.tap("t:dn:2");
@@ -165,6 +163,92 @@ test("nothing is deleted while an order runs or when balances can't be read; key
     x.d.now = Date.now() + 31 * 86_400_000;
     await tradeCron(x.d);
     assert.equal(await left(), 0);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("wallet 1: replaced by a new empty one that keeps the referrals; Undo puts the old one back", async () => {
+  const x = await make(1);
+  try {
+    const [old] = await ws(x);
+    const w = old.address.toLowerCase();
+    const key = walletKey(x.d.env, (await getUser(x.db, USER, 1))!);
+    await x.tap("t:ref");
+    const link = /start=(r_[0-9a-f]+)/.exec(last(x))![1];
+    x.s.core.set(w, parseEther("50"));
+    await x.tap(pack("g", st("b", "10")));
+    await x.tap("t:dn:1");
+    assert.match(last(x), /Nothing to delete yet[\s\S]*<b>1<\/b>: .*CORE \+ tokens/, "coins in it: it stays");
+    x.s.core.set(w, 0n);
+    x.s.tokens.set(w, 0n);
+    // A token from outside is named, so nobody loses it by surprise.
+    x.s.others.set("0x" + "ab".repeat(20), {name: "Homer", symbol: "HOM", decimals: 18, has: new Map([[w, parseEther("5")]])});
+    x.s.moved.push({token: "0x" + "ab".repeat(20), to: w, block: x.s.head - 50});
+    await x.db.prepare("INSERT INTO trades (req, user_id, side, status, ref_by, ref_state, ref_at, created_at) VALUES ('r', '77', 'buy', 'done', ?, 'sent', ?, 1)").bind(String(USER), Date.now()).run();
+    await x.tap("t:wal");
+    await x.tap("t:d");
+    await x.tap("t:dn:1");
+    assert.match(last(x), /Delete 1 wallet\?[\s\S]*Also in it:<\/b> 5 HOM[\s\S]*new, empty Wallet 1/);
+    await yes(x);
+    assert.match(last(x), /still going through/, "earnings are on their way to it");
+    await x.db.prepare("DELETE FROM trades WHERE req = 'r'").run();
+    await x.tap("t:dn:1");
+    const k = btn(x, /t:dk:[0-9a-f]{8}/)!;
+    await Promise.all([x.tap(k), x.tap(k)]);
+    const [now] = await ws(x);
+    assert.deepEqual(await ns(x), [1]);
+    assert.notEqual(now.address, old.address);
+    assert.ok(x.texts().some((t) => /new Wallet 1/.test(t) && t.includes(now.address)));
+    const u = (await getUser(x.db, USER))!;
+    assert.equal(privateKeyToAccount(walletKey(x.d.env, u)).address, now.address, "the new key opens the new wallet");
+    assert.equal((await x.trades())!.filter((t) => t.w === 1).length, 0, "nothing of the old one");
+    await x.tap("t:ref");
+    assert.ok(last(x).includes(link) && last(x).includes(now.address), "same link, paid to the new wallet");
+    assert.equal((await x.db.prepare("SELECT COUNT(*) AS n FROM trade_gone").first<{n: number}>())!.n, 1);
+    await x.tap(/t:dz:\d+/.exec(JSON.stringify(x.calls.map((c) => c.body.reply_markup)))![0]);
+    assert.deepEqual(await ws(x), [old]);
+    assert.equal(walletKey(x.d.env, (await getUser(x.db, USER, 1))!), key);
+    assert.ok((await x.trades())!.some((t) => t.w === 1), "with its history");
+    // The one that was there meanwhile isn't lost.
+    assert.equal((await x.db.prepare("SELECT address FROM trade_gone").first<{address: string}>())!.address, now.address);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("everything at once; the old wallet 1 comes back beside a new one that is in use, and into a full fleet", async () => {
+  const x = await make(20);
+  try {
+    const before = await ws(x);
+    await x.tap("t:da");
+    assert.match(last(x), /Delete 19 wallets\?/, "the whole fleet leaves wallet 1");
+    await x.tap("t:d");
+    await x.tap("t:dw");
+    assert.match(last(x), /Delete 20 wallets\?/);
+    assert.ok(last(x).length < 4096);
+    await yes(x);
+    assert.match(last(x), /20 wallets deleted<\/b> \(1–20\)\. You have 1 wallet now/);
+    assert.deepEqual(await ns(x), [1]);
+    const z = () => [...JSON.stringify(x.calls.map((c) => c.body.reply_markup)).matchAll(/t:dz:\d+/g)].at(-1)![0];
+    await x.tap(z());
+    assert.deepEqual(await ws(x), before, "all as before");
+    // Only wallet 1, with nineteen others: Undo still finds room.
+    await x.tap("t:dn:1");
+    await yes(x);
+    await x.tap(z());
+    assert.deepEqual(await ws(x), before);
+    // The new one has coins: it stays wallet 1 and the old one gets a free number.
+    await x.tap("t:dw");
+    await yes(x);
+    const [now] = await ws(x);
+    x.s.core.set(now.address.toLowerCase(), parseEther("9"));
+    await x.tap(z());
+    const all = await ws(x);
+    assert.equal(all[0].address, now.address);
+    assert.equal(all.length, 20);
+    const gone = (await x.db.prepare("SELECT address FROM trade_gone").all<{address: string}>()).results!.map((r) => r.address);
+    for (const w of before) assert.ok(all.some((a) => a.address === w.address) || gone.includes(w.address), "no key is lost");
   } finally {
     x.web.restore();
   }
