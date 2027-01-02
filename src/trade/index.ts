@@ -17,7 +17,7 @@ import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} f
 import {backTo, sendsNew, visit} from "./nav";
 import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
 import {onExportTap} from "./export";
-import {adminView, isOwner, ownerMenu} from "./admin";
+import {adminNews, adminView, isOwner, ownerMenu, switchNews} from "./admin";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -618,7 +618,8 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       await setPending(d.db, id, {t: "ca"}, d.now);
       return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.", {reply_markup: {inline_keyboard: [[ui.BACK, ui.MENU_BTN]]}}));
     }
-    if (data === "t:adm" && (await isOwner(d, id))) {
+    if ((data === "t:adm" || data === "t:adn") && (await isOwner(d, id))) {
+      if (data === "t:adn") await switchNews(d);
       await visit(d.db, me, "t:adm");
       return adminView(d, me, on);
     }
@@ -666,6 +667,7 @@ export async function tradeCron(d: Deps): Promise<void> {
     if (r.ok) await setMeta(d.db, "trade:menu", mark);
   }
   await ownerMenu(d, PRIVATE_COMMANDS);
+  await adminNews(d).catch((e) => console.log("admin news", String((e as Error)?.message ?? e).slice(0, 200)));
   await forgetGone(d);
   const now = d.now ?? Date.now();
   const stuck = (await d.db.prepare("SELECT * FROM trades WHERE status = 'new' AND job = '' AND created_at < ? LIMIT 20").bind(now - 100_000).all<Trade>()).results ?? [];

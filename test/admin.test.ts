@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {parseEther} from "viem";
+import {handleUpdate} from "../src/bot";
 import {setMeta} from "../src/db";
 import {tradeCron} from "../src/trade";
 import {FEE_WALLET} from "../src/trade/engine";
@@ -82,6 +83,65 @@ test("/admin is only in the owner's menu, set once, and the pairs line never gue
     x.d.client.getCode = async () => { throw new Error("offline"); };
     await x.say("/admin", BOSS);
     assert.doesNotMatch(x.texts().at(-1)!, /pairs/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("the saved id is the owner, also when somebody else created the group", async () => {
+  const x = await room();
+  try {
+    await setMeta(x.db, "admin:id", "500");
+    await x.say("/admin", BOSS);
+    assert.doesNotMatch(x.texts().at(-1)!, /Fees earned/);
+    await x.say("/admin", 500);
+    assert.match(x.texts().at(-1)!, /Fees earned/);
+    await tradeCron(x.d);
+    assert.equal(x.calls.find((c) => c.method === "setMyCommands" && c.body.scope.type === "chat")!.body.scope.chat_id, 500);
+    assert.equal(x.calls.find((c) => c.method === "deleteMyCommands")!.body.scope.chat_id, BOSS);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("activity goes to the owner once: new people, trades, fees. Nothing old, nothing twice, and it can be turned off", async () => {
+  const x = await room();
+  try {
+    await setMeta(x.db, "admin:id", "500");
+    let k = 0;
+    const add = (side: string, status: string, core: string, fee: string) =>
+      x.db.prepare("INSERT INTO trades (req, user_id, side, token, symbol, status, core, fee, hash, created_at) VALUES (?, '42', ?, ?, 'ROADSTER', ?, ?, ?, '0x1', ?)").bind(`k${++k}`, side, TOKEN, status, String(parseEther(core)), String(parseEther(fee)), Date.now()).run();
+    await x.fund("1");
+    await add("buy", "done", "5", "0.05");
+    const news = () => x.calls.filter((c) => c.method === "sendMessage" && /Bot activity/.test(c.body.text));
+    await tradeCron(x.d);
+    assert.equal(news().length, 0, "what was there before is not news");
+    await x.say("/trade", 51);
+    await add("buy", "done", "100", "1");
+    await add("buy", "done", "50", "0.5");
+    await add("sell", "done", "70", "0.7");
+    await add("withdraw", "done", "20", "0");
+    await add("buy", "failed", "9", "9");
+    await add("buy", "sent", "400", "4");
+    await add("sell", "done", "30", "0.3");
+    await tradeCron(x.d);
+    await tradeCron(x.d);
+    assert.equal(news().length, 1);
+    assert.equal(news()[0].body.chat_id, "500");
+    assert.match(news()[0].body.text, /1 new person \(2 in all\)\n🟢 Bought <b>ROADSTER<\/b>: 150 CORE, 2 trades\n🔴 Sold <b>ROADSTER<\/b>: 70 CORE, 1 trade\n📤 Sent out of wallets: 1, 20 CORE\n⚠️ Not completed: 1\n💰 Fees: <b>2\.2 CORE/);
+    await x.db.prepare("UPDATE trades SET status = 'done', fee_state = 'sent' WHERE status = 'sent'").run();
+    await tradeCron(x.d);
+    assert.equal(news().length, 2);
+    assert.match(news()[1].body.text, /Bought <b>ROADSTER<\/b>: 400 CORE, 1 trade\n🔴 Sold <b>ROADSTER<\/b>: 30 CORE/);
+    const press = (from: number) => handleUpdate(x.d, {callback_query: {id: `z${++k}`, from: {id: from}, data: "t:adn", message: {message_id: 9, chat: {id: from, type: "private"}}}});
+    await press(42);
+    await press(500);
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Activity messages: off/);
+    await add("buy", "done", "1", "0.01");
+    await tradeCron(x.d);
+    await press(500);
+    await tradeCron(x.d);
+    assert.equal(news().length, 2, "off: quiet, and no pile of old news when it comes back on");
   } finally {
     x.web.restore();
   }

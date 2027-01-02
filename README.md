@@ -86,8 +86,8 @@ and last week's top three. At most 5 posts a day, one a minute, none during a ra
 
 - `/start` opens trading. `/trade`, or just send a token address, its memeko / explorer / chart link or `$TICKER`: a card with the token's logo, price, market cap, liquidity, holders, what you hold,
   and buttons for amount, slippage, **BUY / SELL**, chart and PnL. Also `/positions`, `/wallet`, `/withdraw`.
-- `/admin` (only whoever created the project's Telegram group; nobody else sees it or gets an answer): people, wallets, trades, fees earned, most traded tokens and the
-  admin wallet. Totals only, and nothing can be changed or sent from it.
+- `/admin` (only the Telegram id saved as `admin:id` in the `meta` table, or without one whoever created the project's group; nobody else sees it or gets an answer): people, wallets, trades, fees earned, most traded tokens and the
+  admin wallet. Totals only, and no money can be moved from it. What happens in the bot is also sent there, at most one message a minute (a button turns it off).
 - Who answers a private message is decided in one place, `src/trade/route.ts`: a command always means the same and closes open
   questions; else the newest open question gets the message; else a token opens its card; else a hint with the menu.
 - memeko's curve before graduation; after it, the best price of ArcherSwap (both routers), IceCreamSwap, ShadowSwap, OpenEx,
