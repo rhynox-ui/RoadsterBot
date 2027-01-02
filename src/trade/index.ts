@@ -17,6 +17,7 @@ import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} f
 import {backTo, sendsNew, visit} from "./nav";
 import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
 import {onExportTap} from "./export";
+import {adminView, isOwner, ownerMenu} from "./admin";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -263,11 +264,20 @@ export async function onTradeMessage(d: Deps, m: any, c: {cmd: string; args: str
     await d.tg.send(me, ui.HELP, {reply_markup: ui.HELP_BUTTONS});
     return true;
   }
+  // For anybody else /admin is a word the bot doesn't know.
+  const owner = r.to === "admin" && (await isOwner(d, id));
+  if (owner) {
+    return guarded(d, me, async () => {
+      await ensureTradeTables(d.db);
+      await visit(d.db, me, "t:adm");
+      await adminView(d, me);
+    });
+  }
   if (r.to === "grouponly") {
     await d.tg.send(me, `/${c!.cmd} works in your group: send it there. Or set the group up from here.`, {reply_markup: ui.GROUP_BUTTONS});
     return true;
   }
-  if (r.to === "unknown") {
+  if (r.to === "unknown" || r.to === "admin") {
     if (readKey(text)) {
       const gone = await d.tg.call("deleteMessage", {chat_id: me, message_id: m.message_id});
       await d.tg.send(me, `🔐 That looks like a private key, so I ${gone.ok ? "deleted your message" : "didn't use it. <b>Please delete your message</b>"}. To add a wallet, tap 📥 Import wallet first.`, {reply_markup: {inline_keyboard: [[{text: "📥 Import wallet", callback_data: "t:wi"}, ui.MENU_BTN]]}});
@@ -608,6 +618,10 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       await setPending(d.db, id, {t: "ca"}, d.now);
       return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.", {reply_markup: {inline_keyboard: [[ui.BACK, ui.MENU_BTN]]}}));
     }
+    if (data === "t:adm" && (await isOwner(d, id))) {
+      await visit(d.db, me, "t:adm");
+      return adminView(d, me, on);
+    }
     if (data === "t:ref") return refer(d, u, on);
     if (data === "t:pos") return positions(d, u, on);
     if (data === "t:wal") return wallet(d, u, on);
@@ -651,6 +665,7 @@ export async function tradeCron(d: Deps): Promise<void> {
     const r = await d.tg.call("setMyCommands", {commands: PRIVATE_COMMANDS, scope: {type: "all_private_chats"}});
     if (r.ok) await setMeta(d.db, "trade:menu", mark);
   }
+  await ownerMenu(d, PRIVATE_COMMANDS);
   await forgetGone(d);
   const now = d.now ?? Date.now();
   const stuck = (await d.db.prepare("SELECT * FROM trades WHERE status = 'new' AND job = '' AND created_at < ? LIMIT 20").bind(now - 100_000).all<Trade>()).results ?? [];

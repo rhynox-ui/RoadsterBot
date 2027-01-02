@@ -10,7 +10,7 @@ import type {Pending} from "./store";
 
 export type Route =
   | {to: "home"; ref?: string}
-  | {to: "help" | "answer" | "group" | "grouponly" | "unknown"}
+  | {to: "help" | "admin" | "answer" | "group" | "grouponly" | "unknown"}
   | {to: "screen"; cmd: string}
   | {to: "token"; ref: Ref};
 /** What a message points at. A pool link needs one more look to find its token. */
@@ -54,6 +54,7 @@ export function privateRoute(i: {cmd: string | null; args: string[]; text: strin
       return b ? {to: "token", ref: {address: b.toLowerCase()}} : {to: "group"};
     }
     if (i.cmd === "help") return {to: "help"};
+    if (i.cmd === "admin") return {to: "admin"};
     if (SCREENS.has(i.cmd)) {
       const ticker = tickerIn(i.args[0] ?? "");
       const token = i.cmd === "trade" || i.cmd === "buy" ? (ref ?? (ticker ? {ticker} : null)) : null;
