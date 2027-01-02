@@ -1,6 +1,6 @@
-// The owner's buttons in /admin: refresh, activity messages on or off, and putting RoadsterPairSwap on Core from their own wallet.
+// The owner's buttons in /admin: refresh, the latest activity, and putting RoadsterPairSwap on Core from their own wallet.
 import {short} from "../format";
-import {adminView, switchNews} from "./admin";
+import {activityView, adminView} from "./admin";
 import {broadcast, PAIR_SWAP, receipt, sign, withLock} from "./engine";
 import {visit} from "./nav";
 import {PAIR_DEPLOY} from "./pairdeploy";
@@ -15,9 +15,9 @@ const FOOT = [ui.BACK, ui.MENU_BTN];
 export async function onAdminTap(d: Deps, u: TradeUser, data: string, on: any): Promise<unknown> {
   await clearPending(d.db, Number(u.user_id));
   if (data === "t:adp2") return deploy(d, u, on);
-  await visit(d.db, u.user_id, data === "t:adp" ? data : "t:adm");
+  await visit(d.db, u.user_id, data === "t:adp" || data === "t:ada" ? data : "t:adm");
   if (data === "t:adp") return askDeploy(d, u, on);
-  if (data === "t:adn") await switchNews(d);
+  if (data === "t:ada") return activityView(d, u.user_id, on);
   return adminView(d, u.user_id, on);
 }
 

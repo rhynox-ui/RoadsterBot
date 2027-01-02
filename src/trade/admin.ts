@@ -124,65 +124,49 @@ async function adminText(d: Deps): Promise<string> {
   ].join("\n");
 }
 
-const SEEN = "admin:seen";
-const newsOn = async (d: Deps) => (await getMeta(d.db, "admin:news"))?.value !== "off";
-export const switchNews = async (d: Deps) => setMeta(d.db, "admin:news", (await newsOn(d)) ? "off" : "on");
+const LAST = 20;
+const ago = (ms: number) => {
+  const m = Math.floor(ms / 60_000);
+  return m < 1 ? "now" : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+};
 
-/** Every minute: one message to the owner about what happened since the last one. Nothing happened, no message. */
-export async function adminNews(d: Deps): Promise<void> {
-  const owner = await savedOwner(d);
-  if (!owner) return;
+/** What happened last, newest first. Read only when the owner opens it: the bot never sends activity by itself. */
+async function activityText(d: Deps): Promise<string> {
   const now = d.now ?? Date.now();
-  // Up to the first trade that is still going, so its end isn't missed. One that hangs longer doesn't hold up the rest.
-  const at = await d.db
-    .prepare("SELECT COALESCE((SELECT MIN(id) - 1 FROM trades WHERE status IN ('new', 'sent') AND created_at > ?), (SELECT MAX(id) FROM trades), 0) AS t, COALESCE((SELECT MAX(rowid) FROM trade_users), 0) AS u")
-    .bind(now - 600_000)
-    .first<{t: number; u: number}>();
-  const saved = (await getMeta(d.db, SEEN))?.value;
-  const [t0, u0] = saved ? saved.split(":").map(Number) : [at!.t, at!.u];
-  const [t1, u1] = [Math.max(t0, at!.t), Math.max(u0, at!.u)];
-  if (!saved) return setMeta(d.db, SEEN, `${t1}:${u1}`, now);
-  if (t1 === t0 && u1 === u0) return;
-  // Two runs at once: only one of them tells it.
-  const mine = await d.db.prepare("UPDATE meta SET value = ?, ts = ? WHERE key = ? AND value = ?").bind(`${t1}:${u1}`, now, SEEN, saved).run();
-  if (!mine.meta?.changes || !(await newsOn(d))) return;
   const [rows, people] = await Promise.all([
+    // The same thing done by several wallets within a minute is one line.
     d.db
       .prepare(
-        `SELECT side, token, MAX(symbol) AS symbol, status, COUNT(*) AS n, SUM(CAST(core AS REAL)) / 1e18 AS vol, SUM(CASE WHEN side <> 'withdraw' THEN CAST(fee AS REAL) - CAST(ref_fee AS REAL) ELSE 0 END) / 1e18 AS fee
-         FROM trades WHERE id > ? AND id <= ? AND status IN ('done', 'failed') GROUP BY side, CASE WHEN status = 'done' THEN token ELSE '' END, status ORDER BY side, vol DESC`,
+        `SELECT side, MAX(token) AS token, MAX(symbol) AS symbol, status, COUNT(*) AS n, SUM(CAST(core AS REAL)) / 1e18 AS vol, MAX(created_at) AS at
+         FROM trades WHERE status IN ('done', 'failed') GROUP BY created_at / 60000, side, token, status ORDER BY at DESC LIMIT ?`,
       )
-      .bind(t0, t1)
-      .all<{side: string; token: string; symbol: string; status: string; n: number; vol: number; fee: number}>(),
-    d.db.prepare("SELECT COALESCE(SUM(rowid > ?), 0) AS fresh, COUNT(*) AS n FROM trade_users").bind(u0).first<{fresh: number; n: number}>(),
+      .bind(LAST)
+      .all<{side: string; token: string; symbol: string; status: string; n: number; vol: number; at: number}>(),
+    d.db.prepare("SELECT created_at AS at FROM trade_users ORDER BY created_at DESC LIMIT ?").bind(LAST).all<{at: number}>(),
   ]);
-  const all = rows.results ?? [];
-  const done = all.filter((r) => r.status === "done");
-  const swaps = done.filter((r) => r.side !== "withdraw");
-  const sent = done.filter((r) => r.side === "withdraw");
-  const sum = (rs: typeof all, k: "n" | "vol" | "fee") => rs.reduce((s, r) => s + r[k], 0);
-  const failed = sum(all.filter((r) => r.status === "failed"), "n");
-  const name = (r: (typeof all)[number]) => esc((r.symbol || short(r.token)).slice(0, 16));
-  const lines = [
-    ...(people!.fresh > 0 ? [`👋 ${whole(people!.fresh)} new ${people!.fresh === 1 ? "person" : "people"} (${whole(people!.n)} in all)`] : []),
-    ...swaps.slice(0, 15).map((r) => `${r.side === "buy" ? "🟢 Bought" : "🔴 Sold"} <b>${name(r)}</b>: ${amount(r.vol)} CORE, ${trades(r.n)}`),
-    ...(swaps.length > 15 ? [`… and ${swaps.length - 15} more tokens`] : []),
-    ...(sent.length ? [`📤 Sent out of wallets: ${whole(sum(sent, "n"))}${sum(sent, "vol") ? `, ${amount(sum(sent, "vol"))} CORE` : ""}`] : []),
-    ...(failed ? [`⚠️ Not completed: ${whole(failed)}`] : []),
-    ...(sum(swaps, "fee") > 0 ? [`💰 Fees: <b>${amount(sum(swaps, "fee"))} CORE</b>`] : []),
-  ];
-  if (lines.length) await d.tg.send(String(owner), `🛠 <b>Bot activity</b>\n${lines.join("\n")}`, {reply_markup: {inline_keyboard: [[{text: "🛠 Admin", callback_data: "t:adm"}]]}});
+  const line = (r: NonNullable<typeof rows.results>[number]) => {
+    const name = esc((r.symbol || (r.token ? short(r.token) : "")).slice(0, 16));
+    const many = r.n > 1 ? `, ${trades(r.n)}` : "";
+    if (r.status === "failed") return `⚠️ Not completed: ${r.side}${name ? ` ${name}` : ""}${r.n > 1 ? `, ${whole(r.n)} times` : ""}`;
+    if (r.side === "withdraw") return `📤 Sent out${r.vol ? ` ${amount(r.vol)} CORE` : name ? ` ${name}` : ""}${r.n > 1 ? `, ${whole(r.n)} times` : ""}`;
+    return `${r.side === "buy" ? "🟢 Bought" : "🔴 Sold"} <b>${name}</b>: ${amount(r.vol)} CORE${many}`;
+  };
+  const all = [...(rows.results ?? []).map((r) => ({at: r.at, text: line(r)})), ...(people.results ?? []).map((p) => ({at: p.at, text: "👋 New person"}))].sort((a, b) => b.at - a.at).slice(0, LAST);
+  return ["📋 <b>Latest activity</b>", "Newest first. You only see this when you open it.", "", ...(all.length ? all.map((a) => `${a.text} · ${ago(now - a.at)}`) : ["Nothing yet."])].join("\n");
 }
 
-const buttons = (on: boolean): ui.Markup => ({
+export const activityView = async (d: Deps, me: string, on?: any) =>
+  show(d, me, on, await activityText(d), {inline_keyboard: [[{text: "🔄 Refresh", callback_data: "t:ada"}], [ui.BACK, ui.MENU_BTN]]});
+
+const BUTTONS: ui.Markup = {
   inline_keyboard: [
-    [{text: on ? "🔔 Activity messages: on" : "🔕 Activity messages: off", callback_data: "t:adn"}],
+    [{text: "📋 Latest activity", callback_data: "t:ada"}],
     [{text: "🔗 Pairs", callback_data: "t:adp"}, {text: "🔄 Refresh", callback_data: "t:adm"}],
     [ui.BACK, ui.MENU_BTN],
   ],
-});
+};
 
 /** The page. The caller has checked who asks. */
 export async function adminView(d: Deps, me: string, on?: any): Promise<void> {
-  await show(d, me, on, await adminText(d), buttons(await newsOn(d)));
+  await show(d, me, on, await adminText(d), BUTTONS);
 }

@@ -104,44 +104,33 @@ test("the saved id is the owner, also when somebody else created the group", asy
   }
 });
 
-test("activity goes to the owner once: new people, trades, fees. Nothing old, nothing twice, and it can be turned off", async () => {
+test("activity: only on its own page, only for the owner, never sent by itself", async () => {
   const x = await room();
   try {
     await setMeta(x.db, "admin:id", "500");
+    await x.say("/trade", 500);
+    await x.db.prepare("UPDATE trade_users SET created_at = ?").bind(Date.now() - 100 * HOUR).run();
+    const at = Math.floor(Date.now() / 60_000) * 60_000;
     let k = 0;
-    const add = (side: string, status: string, core: string, fee: string) =>
-      x.db.prepare("INSERT INTO trades (req, user_id, side, token, symbol, status, core, fee, hash, created_at) VALUES (?, '42', ?, ?, 'ROADSTER', ?, ?, ?, '0x1', ?)").bind(`k${++k}`, side, TOKEN, status, String(parseEther(core)), String(parseEther(fee)), Date.now()).run();
-    await x.fund("1");
-    await add("buy", "done", "5", "0.05");
-    const news = () => x.calls.filter((c) => c.method === "sendMessage" && /Bot activity/.test(c.body.text));
-    await tradeCron(x.d);
-    assert.equal(news().length, 0, "what was there before is not news");
-    await x.say("/trade", 51);
-    await add("buy", "done", "100", "1");
-    await add("buy", "done", "50", "0.5");
-    await add("sell", "done", "70", "0.7");
-    await add("withdraw", "done", "20", "0");
-    await add("buy", "failed", "9", "9");
-    await add("buy", "sent", "400", "4");
-    await add("sell", "done", "30", "0.3");
+    const add = (side: string, status: string, core: string, min: number, symbol = "ROADSTER") =>
+      x.db.prepare("INSERT INTO trades (req, user_id, side, token, symbol, status, core, fee, hash, created_at) VALUES (?, '42', ?, ?, ?, ?, ?, '0', '0x1', ?)").bind(`k${++k}`, side, TOKEN, symbol, status, String(parseEther(core)), at - min * 60_000).run();
+    await add("buy", "done", "100", 5);
+    await add("buy", "done", "50", 5);
+    await add("sell", "done", "70", 130, "<b>X");
+    await add("withdraw", "done", "20", 3000);
+    await add("buy", "failed", "9", 7);
+    await add("buy", "sent", "400", 1);
+    const before = x.calls.filter((c) => c.method === "sendMessage").length;
     await tradeCron(x.d);
     await tradeCron(x.d);
-    assert.equal(news().length, 1);
-    assert.equal(news()[0].body.chat_id, "500");
-    assert.match(news()[0].body.text, /1 new person \(2 in all\)\n🟢 Bought <b>ROADSTER<\/b>: 150 CORE, 2 trades\n🔴 Sold <b>ROADSTER<\/b>: 70 CORE, 1 trade\n📤 Sent out of wallets: 1, 20 CORE\n⚠️ Not completed: 1\n💰 Fees: <b>2\.2 CORE/);
-    await x.db.prepare("UPDATE trades SET status = 'done', fee_state = 'sent' WHERE status = 'sent'").run();
-    await tradeCron(x.d);
-    assert.equal(news().length, 2);
-    assert.match(news()[1].body.text, /Bought <b>ROADSTER<\/b>: 400 CORE, 1 trade\n🔴 Sold <b>ROADSTER<\/b>: 30 CORE/);
-    const press = (from: number) => handleUpdate(x.d, {callback_query: {id: `z${++k}`, from: {id: from}, data: "t:adn", message: {message_id: 9, chat: {id: from, type: "private"}}}});
-    await press(42);
+    assert.equal(x.calls.filter((c) => c.method === "sendMessage" && String(c.body.chat_id) === "500").length, before, "no pop-up");
+    const press = (from: number) => handleUpdate(x.d, {callback_query: {id: `z${++k}`, from: {id: from}, data: "t:ada", message: {message_id: 9, chat: {id: from, type: "private"}}}});
+    await press(USER);
+    assert.ok(!x.calls.some((c) => /Latest activity/.test(JSON.stringify(c.body))));
     await press(500);
-    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Activity messages: off/);
-    await add("buy", "done", "1", "0.01");
-    await tradeCron(x.d);
-    await press(500);
-    await tradeCron(x.d);
-    assert.equal(news().length, 2, "off: quiet, and no pile of old news when it comes back on");
+    const t: string = x.calls.at(-1)!.body.text;
+    assert.match(t, /🟢 Bought <b>ROADSTER<\/b>: 150 CORE, 2 trades · 5 min\n⚠️ Not completed: buy ROADSTER · 7 min\n🔴 Sold <b>&lt;b&gt;X<\/b>: 70 CORE · 2 h\n📤 Sent out 20 CORE · 2 d\n👋 New person · 4 d$/);
+    assert.ok(!t.includes("400") && !t.includes("42"), "nothing that is still going, and nobody's id");
   } finally {
     x.web.restore();
   }

@@ -17,7 +17,7 @@ import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} f
 import {backTo, sendsNew, visit} from "./nav";
 import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
 import {onExportTap} from "./export";
-import {adminNews, adminView, isOwner, ownerMenu} from "./admin";
+import {adminView, isOwner, ownerMenu} from "./admin";
 import {onAdminTap} from "./panel";
 import {edit, show, usdNow, type Deps} from "./screen";
 
@@ -668,7 +668,6 @@ export async function tradeCron(d: Deps): Promise<void> {
     if (r.ok) await setMeta(d.db, "trade:menu", mark);
   }
   await ownerMenu(d, PRIVATE_COMMANDS);
-  await adminNews(d).catch((e) => console.log("admin news", String((e as Error)?.message ?? e).slice(0, 200)));
   await forgetGone(d);
   const now = d.now ?? Date.now();
   const stuck = (await d.db.prepare("SELECT * FROM trades WHERE status = 'new' AND job = '' AND created_at < ? LIMIT 20").bind(now - 100_000).all<Trade>()).results ?? [];
