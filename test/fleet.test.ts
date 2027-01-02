@@ -157,7 +157,7 @@ test("one wallet fails: the others go on, and only the failed one is tried again
     await x.tap(pack("h", st("b", "10")));
     await go(x);
     const end = x.texts().find((t) => /Bought/.test(t))!;
-    assert.match(end, /In 3 of 4 wallets[\s\S]*Wallet 2: The network turned it down/);
+    assert.match(end, /In 3 of 4 wallets[\s\S]*Wallet 2: The price kept moving, so the network turned it down/);
     x.s.broken.clear();
     await x.tap(/t:fr:[0-9a-f]{8}/.exec(JSON.stringify(x.calls.filter((c) => /t:fr:/.test(JSON.stringify(c.body))).at(-1)!.body))![0]);
     assert.match(done(x), /in 1 wallet\?[\s\S]*Wallets: 2/);
@@ -623,6 +623,65 @@ test("withdraw from one wallet with twenty: amount first, then the address or on
     assert.equal(x.s.sent.length, 0);
     await x.yes();
     assert.ok(x.s.core.get(ws[19])! > 49n * (E18 / 10n));
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a moving price: 14 wallets buy and sell at 1% slippage, all at the first try, no network fee lost", async () => {
+  const x = setup({moves: true});
+  try {
+    const ws = await fleet(x, 14, "1000");
+    await x.tap(pack("h", st("b", "900", 100)));
+    assert.match(done(x), /MEV protection: on/);
+    await go(x);
+    await fleetCron(x.d, 0);
+    assert.ok(x.texts().some((t) => /Bought[\s\S]*In 14 of 14/.test(t)), done(x));
+    assert.equal(buys(x).length, 14);
+    await x.tap(pack("h", st("s", "100", 100)));
+    await go(x);
+    await fleetCron(x.d, 0);
+    assert.ok(x.texts().some((t) => /Sold[\s\S]*From 14 of 14/.test(t)), done(x));
+    assert.ok(ws.every((w) => x.s.tokens.get(w) === 0n));
+    assert.equal(buys(x).length, 28, "each wallet sent its sell once");
+    assert.equal(x.s.reverted, 0);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("somebody trades in between: that wallet gets a new price by itself, and every wallet still trades once", async () => {
+  const x = setup({moves: true});
+  try {
+    const ws = await fleet(x, 5, "1000");
+    // The third one finds a price 3% higher than it was told.
+    x.s.outside = [() => {}, () => {}, () => void (x.s.y = (x.s.y * 97n) / 100n)];
+    await x.tap(pack("h", st("b", "100", 500)));
+    await go(x);
+    await fleetCron(x.d, 0);
+    assert.ok(x.texts().some((t) => /In 5 of 5/.test(t)), done(x));
+    assert.ok(x.s.reverted >= 1);
+    const ok = (await x.trades()).filter((t: any) => t.status === "done");
+    assert.deepEqual(ok.map((t: any) => t.w).sort(), [1, 2, 3, 4, 5]);
+    assert.equal(x.s.core.get(FEE_WALLET), 5n * E18, "the bot fee once for each trade that happened");
+    for (const w of ws) assert.ok((x.s.tokens.get(w) ?? 0n) > 0n);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("the price falls far below what was agreed: the rest stops and nothing more is sent", async () => {
+  const x = setup({moves: true});
+  try {
+    await fleet(x, 10, "1000");
+    x.s.outside = [() => {}, () => {}, () => {}, () => {}, () => void 0, () => {}];
+    x.s.outside[4] = () => void (x.s.y = x.s.y / 2n);
+    await x.tap(pack("h", st("b", "100", 500)));
+    await go(x);
+    await fleetCron(x.d, 0);
+    const end = x.texts().find((t) => /In \d+ of 10/.test(t))!;
+    assert.match(end, /In 4 of 10[\s\S]*The price moved too much since you chose this/);
+    assert.equal(x.s.reverted, 1, "only the one that was already on its way");
   } finally {
     x.web.restore();
   }

@@ -6,6 +6,10 @@ import {amount, esc, money, short} from "../format";
 import type {Info} from "./info";
 import type {Position, Trade} from "./store";
 
+/** Core has no private way to send a trade, so this never says trades are hidden. */
+export const MEV_LINE = "🛡 MEV protection: on";
+const MEV_TEXT = "Trading bots can only take what your slippage leaves open. So each trade first goes out with 1% at most, even when your setting is higher. If the network turns it down, I try again with a new price.";
+
 export interface State {
   token: string;
   side: "b" | "s";
@@ -187,7 +191,7 @@ export const MENU: Markup = {
 export const GROUP_BUTTONS: Markup = {inline_keyboard: [[{text: "🔔 Group bot", callback_data: "t:alerts"}], [STEP_BACK, MENU_BTN]]};
 
 export const settingsText = (slip: number, fee: number) =>
-  ["⚙️ <b>Settings</b>", "", `Slippage: <b>${pct(slip)}</b>`, "How much the price may move while your trade goes through. Higher = fewer failed trades, but maybe a worse price.", ...(fee ? ["", `Bot fee: ${pct(fee)} of each buy and sell`] : [])].join("\n");
+  ["⚙️ <b>Settings</b>", "", `Slippage: <b>${pct(slip)}</b>`, "How much the price may move while your trade goes through. Higher = fewer failed trades, but maybe a worse price.", "", MEV_LINE, MEV_TEXT, ...(fee ? ["", `Bot fee: ${pct(fee)} of each buy and sell`] : [])].join("\n");
 export const settingsButtons = (slip: number): Markup => ({
   inline_keyboard: [SLIPS.map((v) => ({text: `${v === slip ? "✓ " : ""}${pct(v)}`, callback_data: `t:sl:${v}`})), [BACK, MENU_BTN]],
 });

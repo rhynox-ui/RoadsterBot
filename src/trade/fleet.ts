@@ -8,11 +8,11 @@ import {core as coreChain, erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
 import {amount, esc, money, short} from "../format";
 import {ensureToken} from "../market";
-import {claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, tokenAbi, trade, transferGas, withdraw, withdrawToken, withLock} from "./engine";
+import {claimTap, feeBps, getReady, maxSend, mayRetry, openTrade, payFee, payRef, place, plainError, quote, quoteInOrder, settle, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock, type Order} from "./engine";
 import {tokenInfo} from "./info";
 import {tickerIn, tokenIn, type Ref} from "./route";
 import {edit, show, usdNow, type Deps} from "./screen";
-import {addWallets, clearPending, getPending, getUser, MAX_WALLETS, setPending, tradeOn, ensureTradeTables, walletsOf, type Pending, type Trade, type TradeUser} from "./store";
+import {addWallets, clearPending, getPending, getUser, MAX_WALLETS, setPending, tradeOn, ensureTradeTables, TradeError, walletsOf, type Pending, type Trade, type TradeUser} from "./store";
 import {tokensOf} from "./found";
 import {visit} from "./nav";
 import * as ui from "./ui";
@@ -46,6 +46,8 @@ export interface Plan {
   items: {n: number; amt: string}[];
   /** share: split equally, and the mother wallet keeps one part itself. */
   even?: boolean;
+  /** buy, sell: the worst price this order may go down to, as [gets, for]. Past it the rest stops. */
+  floor?: [string, string];
   /** Said again under the result, for orders without a summary before. */
   note?: string;
 }
@@ -601,11 +603,12 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
     if (p.kind === "buy" || p.kind === "sell") {
       const net = 10_000n - feeBps(d.env);
       const q = await quote(d, p.kind, p.token, p.kind === "buy" ? (total * net) / 10_000n : total).catch(() => null);
+      if (q) p.floor = floorOf(q.out, p.kind === "buy" ? (total * net) / 10_000n : total, q.impact, p.slip);
       if (q) extra.push(p.kind === "buy" ? `🎯 You get: ≈ ${amount(Number(formatUnits(q.out, p.decimals)))} ${sym}` : `💰 You get: ≈ ${ui.core((q.out * net) / 10_000n)}`);
       if (q && q.impact >= 0.05) extra.push(impactLine(q.impact));
       if (auto && !q) return void (await say(d, u, `I found no market for ${sym} on Core, so I didn't buy it.`));
       if (q && q.impact > AUTO_IMPACT) stop ||= "This order moves the price a lot, so I ask this time.";
-      extra.push(`⚙️ Slippage: ${ui.pct(p.slip)} • Fee: ${ui.pct(Number(feeBps(d.env)))}`);
+      extra.push(`⚙️ Slippage: ${ui.pct(p.slip)} • Fee: ${ui.pct(Number(feeBps(d.env)))}`, ui.MEV_LINE);
     }
   }
 
@@ -641,8 +644,15 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
 /* ---------- running an order ---------- */
 
 export const openJob = (db: D1Database, user: string) => db.prepare("SELECT * FROM fleet_jobs WHERE user_id = ? AND state = 'open' LIMIT 1").bind(user).first<Job>();
-const reqOf = (job: string, n: number) => `f:${job}:${n}`;
-const tradeRow = (d: Deps, job: string, n: number) => d.db.prepare("SELECT * FROM trades WHERE req = ?").bind(reqOf(job, n)).first<Trade>();
+/** The first try has the plain name, the next ones end in :2 and :3. */
+const reqOf = (job: string, n: number, attempt = 1) => `f:${job}:${n}${attempt > 1 ? `:${attempt}` : ""}`;
+const triesOf = async (d: Deps, job: string, n: number) => (await d.db.prepare("SELECT * FROM trades WHERE req = ?1 OR req LIKE ?1 || ':%' ORDER BY id").bind(reqOf(job, n)).all<Trade>()).results ?? [];
+/** The newest try of one wallet. */
+const tradeRow = async (d: Deps, job: string, n: number) => (await triesOf(d, job, n)).at(-1) ?? null;
+/** How far the price may fall on its own while an order runs: 5%, or the slippage when that is more. */
+const DRIFT = 500;
+/** An order moves the price itself. Its last wallet gets about the average price less the whole move; the drift comes on top. */
+const floorOf = (out: bigint, total: bigint, impact: number, slip: number): [string, string] => [String((((out * BigInt(Math.floor((1 - Math.min(1, impact)) * 10_000))) / 10_000n) * BigInt(10_000 - Math.max(DRIFT, slip))) / 10_000n), String(total)];
 const VERB = {buy: "Buying", sell: "Selling", send: "Sending", share: "Sharing"};
 
 /** The "Yes" button. The order is saved first, then it runs. */
@@ -679,23 +689,88 @@ async function run(d: Deps, u: TradeUser, k: string, plan: Plan): Promise<boolea
 
 const setItem = (d: Deps, job: string, n: number, state: Item["state"], note = "") => d.db.prepare("UPDATE fleet_items SET state = ?, note = ? WHERE job = ? AND n = ?").bind(state, note, job, n).run();
 
+/** When a part failed: it waits for its next try, or it is over. */
+async function failed(d: Deps, j: Job, n: number, again: boolean, note: string): Promise<void> {
+  if (again && (await triesOf(d, j.id, n)).length < TRIES) await setItem(d, j.id, n, "wait");
+  else await setItem(d, j.id, n, "failed", note);
+}
+
+/**
+ * Buys or sells with a few wallets at once. Each trade moves the price for the next, so every wallet gets the price
+ * that is left after the ones before it, and pays a little more gas than the one after it: a block takes them in that
+ * order. All approvals come first, so no price is old by the time it is used.
+ */
+async function sendMarket(d: Deps, j: Job, p: Plan, next: Item[]): Promise<void> {
+  const side = p.kind as "buy" | "sell";
+  const lost = async (i: Item, req: string, e: unknown) => {
+    console.log("fleet", p.kind, String((e as Error)?.message ?? e).slice(0, 200));
+    // Only a record that never got a transaction. One that did is decided by the chain.
+    await d.db.prepare("UPDATE trades SET status = 'failed' WHERE req = ? AND status = 'new'").bind(req).run();
+    const t = await d.db.prepare("SELECT status FROM trades WHERE req = ?").bind(req).first<Trade>();
+    if (t && t.status !== "failed") await setItem(d, j.id, i.n, "sent");
+    else await failed(d, j, i.n, mayRetry(e), plainError(e));
+  };
+  const market = side === "sell" ? (await quote(d, "sell", p.token, p.floor ? BigInt(p.floor[1]) : 10n ** BigInt(p.decimals)).catch(() => null))?.to : undefined;
+  const ready = (
+    await Promise.all(
+      next.map(async (i) => {
+        const before = await triesOf(d, j.id, i.n);
+        const attempt = before.length + 1;
+        const req = reqOf(j.id, i.n, attempt);
+        // Cut off right after it was sent: the chain decides, nothing new goes out.
+        if (before.length && before.at(-1)!.status !== "failed") return void (await setItem(d, j.id, i.n, "sent"));
+        try {
+          const u = await getUser(d.db, j.user_id, i.n);
+          if (!u) throw new Error("no wallet");
+          if (!(await claimTap(d, req, j.user_id, i.n, side, j.id))) return void (await setItem(d, j.id, i.n, "sent"));
+          const size = side === "buy" ? parseEther(i.amt) : part(p, i.amt, await d.client.readContract({address: p.token as Hex, abi: tokenAbi, functionName: "balanceOf", args: [u.address]}));
+          const o: Order = {req, side, token: p.token, symbol: p.symbol, decimals: p.decimals, amount: size, slippage: p.slip, messageId: null, attempt};
+          return {i, u, o, r: await getReady(d, u, o, market)};
+        } catch (e) {
+          return void (await lost(i, req, e));
+        }
+      }),
+    )
+  ).filter((x) => !!x);
+  if (!ready.length) return;
+  const qs = await quoteInOrder(d, side, p.token, ready.map((x) => x.r.amount), market);
+  // No price for all of them one after another: the first goes alone, the others come after it with a new price.
+  const alone = qs ? null : await quote(d, side, p.token, ready[0].r.amount, market).catch(() => null);
+  // Each one reaches the network only after the one before it did.
+  const gone: Promise<unknown>[] = [];
+  ready.forEach(({i, u, o, r}, k) => {
+    const after = gone[k - 1];
+    const one = async () => {
+      const q = qs ? qs[k] : k ? null : alone;
+      if (!qs && k) return void (await d.db.prepare("DELETE FROM trades WHERE req = ? AND status = 'new'").bind(o.req).run());
+      try {
+        if (!q) throw market ? new Error("no price") : new TradeError("I found no market for this token on Core.");
+        const least = p.floor ? (BigInt(p.floor[0]) * r.amount) / BigInt(p.floor[1]) : 0n;
+        await place(d, u, {...o, least, lead: ready.length - 1 - k, after}, r, q);
+        await setItem(d, j.id, i.n, "sent");
+      } catch (e) {
+        await lost(i, o.req, e);
+      }
+    };
+    gone.push(one());
+  });
+  await Promise.all(gone);
+}
+
 /** Sends one wallet's part. Gives the trade when something went out. */
 async function send(d: Deps, j: Job, p: Plan, i: Item, minNonce = 0): Promise<Trade | null> {
   const w = p.kind === "share" ? p.from : i.n;
   const req = reqOf(j.id, i.n);
-  const side = p.kind === "buy" || p.kind === "sell" ? p.kind : "withdraw";
   try {
     const u = await getUser(d.db, j.user_id, w);
     if (!u) throw new Error("no wallet");
-    if (await claimTap(d, req, j.user_id, w, side, j.id)) {
+    if (await claimTap(d, req, j.user_id, w, "withdraw", j.id)) {
       const base = {req, messageId: null, token: p.token, symbol: p.symbol, decimals: p.decimals};
-      if (p.kind === "buy") await trade(d, u, {...base, side: "buy", amount: parseEther(i.amt), slippage: p.slip});
-      else if (p.kind === "share") await (p.token ? withdrawToken : withdraw)(d, u, {...base, to: (await getUser(d.db, j.user_id, i.n))!.address, amount: readable(p, i.amt)}, minNonce);
+      if (p.kind === "share") await (p.token ? withdrawToken : withdraw)(d, u, {...base, to: (await getUser(d.db, j.user_id, i.n))!.address, amount: readable(p, i.amt)}, minNonce);
       else {
         const have = p.token ? (await d.client.readContract({address: p.token as Hex, abi: tokenAbi, functionName: "balanceOf", args: [u.address]})) : await maxSend(d, u);
         const amount = part(p, i.amt, have);
-        if (p.kind === "sell") await trade(d, u, {...base, side: "sell", amount, slippage: p.slip});
-        else if (p.token) await withdrawToken(d, u, {...base, to: p.to, amount});
+        if (p.token) await withdrawToken(d, u, {...base, to: p.to, amount});
         else await withdraw(d, u, {...base, to: p.to, amount});
       }
     }
@@ -718,7 +793,10 @@ async function check(d: Deps, j: Job, i: Item, waitMs: number): Promise<boolean>
   if (!t) return false;
   const state = t.status === "sent" ? (await settle(d, t, waitMs)).state : t.status;
   if (state !== "done" && state !== "failed") return false;
-  await setItem(d, j.id, i.n, state === "done" ? "ok" : "failed", state === "done" ? "" : t.side === "withdraw" ? "The network turned it down." : "The network turned it down. The price may have moved: try again, or raise the slippage.");
+  if (state === "done") await setItem(d, j.id, i.n, "ok");
+  else if (t.side === "withdraw") await setItem(d, j.id, i.n, "failed", "The network turned it down.");
+  // Turned down by the chain itself, so it can't happen any more: then it gets a new try with a new price.
+  else await failed(d, j, i.n, await wasReverted(d.client, t.hash), "The price kept moving, so the network turned it down. Try again, or raise the slippage.");
   return true;
 }
 
@@ -751,7 +829,8 @@ export async function drive(d: Deps, id: string, until: number): Promise<boolean
     }
     if (Date.now() >= until) return false;
     const next = wait.slice(0, AT_ONCE);
-    if (p.kind !== "share") await Promise.all(next.map((i) => send(d, j, p, i)));
+    if (p.kind === "buy" || p.kind === "sell") await sendMarket(d, j, p, next);
+    else if (p.kind === "send") await Promise.all(next.map((i) => send(d, j, p, i)));
     else {
       // All from one wallet: one after the other, so their numbers (nonces) are in order.
       let nonce = 0;

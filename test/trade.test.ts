@@ -155,7 +155,7 @@ test("refused or too big trades: a clear message, no fee, no position", async ()
     await x.tap(pack("g", st("b", "1000")));
     assert.ok(x.texts().some((t) => /Not enough CORE/.test(t)));
     await x.tap(pack("g", st("s", "50")));
-    assert.equal(x.s.sent.length, 1);
+    assert.equal(x.s.sent.length, 3, "three tries for the first one, none for the others");
   } finally {
     x.web.restore();
   }
@@ -1053,6 +1053,31 @@ test("import: tokens the wallet already had show in positions, also when they we
     await x.tap("t:wu:2");
     await x.tap("t:pos");
     assert.match(x.texts().at(-1)!, /ROADSTER<\/b>: 1,234/);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("one trade: first with 1% room, then a new price with the room I set, never below what I agreed to", async () => {
+  const x = setup({moves: true});
+  try {
+    await x.fund("1000");
+    const mins = () => x.s.sent.filter((t: any) => t.to.toLowerCase() === CURVE).map((t: any) => (decodeFunctionData({abi: curveTradeAbi, data: t.data}).args as any)[1] as bigint);
+    const before = x.s.y;
+    x.s.outside = [() => void (x.s.y = (x.s.y * 97n) / 100n)];
+    await x.tap(pack("g", st("b", "100", 1000)));
+    assert.ok(x.texts().some((t) => /Trying again with a new price/.test(t)));
+    assert.equal(x.texts().filter((t) => /Bought/.test(t)).length, 1);
+    assert.equal(x.s.core.get(FEE_WALLET), E18);
+    const [first, second] = mins();
+    const seen = (first * 100n) / 99n;
+    assert.ok(second >= (seen * 8999n) / 10_000n && second <= (seen * 9001n) / 10_000n, "10% below the price I saw, not below the newer one");
+    // Half the tokens of before: too far from what was agreed, so it stops after the one that was on its way.
+    x.s.outside = [() => void (x.s.y = before / 2n)];
+    const n = x.s.sent.length;
+    await x.tap(pack("g", st("b", "100", 1000)));
+    assert.ok(x.texts().some((t) => /The price moved too much since you chose this/.test(t)));
+    assert.equal(x.s.sent.length, n + 1);
   } finally {
     x.web.restore();
   }

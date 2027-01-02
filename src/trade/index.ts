@@ -5,7 +5,7 @@ import {erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
 import {amount, esc} from "../format";
 import {ensureToken, searchMemeko} from "../market";
-import {balances, claimTap, feeBps, maxSend, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, withdraw, withdrawToken, withLock} from "./engine";
+import {balances, claimTap, fail, feeBps, maxSend, mayRetry, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock} from "./engine";
 import {sendCard, tokenInfo} from "./info";
 import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, nextNumbers, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
@@ -137,8 +137,15 @@ async function finish(d: Deps, t: Trade, waitMs: number): Promise<boolean> {
   return true;
 }
 
-/** One tap = at most one transaction: a lock per person, one record per tap, and the record comes before the send. */
-async function run(d: Deps, u: TradeUser, req: string, side: Trade["side"], start: string, send: (messageId: number | null) => Promise<Trade>): Promise<boolean> {
+const done = async (d: Deps, t: Trade) => !!(await d.client.getTransactionReceipt({hash: t.hash as `0x${string}`}).catch(() => null));
+/** A new try starts only this long after the tap. */
+const RETRY_MS = 15_000;
+
+/**
+ * One tap = at most one trade: a lock per person, one record per tap, and the record comes before the send. A buy or
+ * sell gets up to three tries, and the next one starts only when the one before surely can't happen any more.
+ */
+async function run(d: Deps, u: TradeUser, req: string, side: Trade["side"], start: string, send: (messageId: number | null, attempt: number, req: string) => Promise<Trade>): Promise<boolean> {
   return withLock(
     d.db,
     u.user_id,
@@ -151,16 +158,35 @@ async function run(d: Deps, u: TradeUser, req: string, side: Trade["side"], star
       const m = await d.tg.call<{message_id: number}>("sendMessage", {chat_id: u.user_id, text: start, parse_mode: "HTML"});
       const id = m.result?.message_id ?? null;
       if (id) await d.db.prepare("UPDATE trades SET message_id = ? WHERE req = ?").bind(id, req).run();
-      let t: Trade;
-      try {
-        t = await send(id);
-      } catch (e) {
-        console.log("trade", side, String((e as Error)?.message ?? e).slice(0, 200));
-        await d.db.prepare("UPDATE trades SET status = 'failed' WHERE req = ? AND status = 'new'").bind(req).run();
-        const text = `❌ ${plainError(e)}`;
-        if (id) await edit(d, u.user_id, id, text, {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]});
-        else await d.tg.send(u.user_id, text);
-        return false;
+      const t0 = Date.now();
+      let t: Trade | undefined;
+      for (let attempt = 1; !t; attempt++) {
+        const name = attempt > 1 ? `${req}:${attempt}` : req;
+        const more = side !== "withdraw" && attempt < TRIES;
+        try {
+          if (attempt > 1 && !(await claimTap(d, name, u.user_id, u.n, side))) return false;
+          const sent = await send(id, attempt, name);
+          if (more) {
+            if (id && attempt === 1) await edit(d, u.user_id, id, ui.sentText(sent));
+            // settle() would call it failed; here a trade the chain turned down gets a new price first. fail() is true
+            // for one run only, so nobody else can have told the person about it.
+            const end = Date.now() + 12_000;
+            while (Date.now() < end && !(await done(d, sent))) await new Promise((r) => setTimeout(r, 1000));
+            if (Date.now() - t0 < RETRY_MS && (await wasReverted(d.client, sent.hash)) && (await fail(d.db, sent.id))) {
+              if (id) await edit(d, u.user_id, id, "⏳ The price moved. Trying again with a new price…");
+              continue;
+            }
+          }
+          t = sent;
+        } catch (e) {
+          console.log("trade", side, String((e as Error)?.message ?? e).slice(0, 200));
+          await d.db.prepare("UPDATE trades SET status = 'failed' WHERE req = ? AND status = 'new'").bind(name).run();
+          if (more && mayRetry(e) && Date.now() - t0 < RETRY_MS && !(await openTrade(d.db, u.user_id))) continue;
+          const text = `❌ ${plainError(e)}`;
+          if (id) await edit(d, u.user_id, id, text, {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]});
+          else await d.tg.send(u.user_id, text);
+          return false;
+        }
       }
       if (id) await edit(d, u.user_id, id, ui.sentText(t));
       return finish(d, t, 20_000);
@@ -178,11 +204,12 @@ async function go(d: Deps, u: TradeUser, q: any, s: ui.State) {
   const buy = s.side === "b";
   let size = buy ? parseEther(s.amt) : 0n;
   if (!buy) size = ((await balances(d.client, u.address, s.token)).tokens * BigInt(s.amt)) / 100n;
-  const done = await run(d, u, `q:${q.id}`, buy ? "buy" : "sell", `⏳ ${buy ? `Buying with ${s.amt} CORE` : `Selling ${s.amt}%`}…`, (messageId) =>
-    trade(d, u, {req: `q:${q.id}`, side: buy ? "buy" : "sell", token: s.token, symbol: t.symbol || "TOKEN", decimals: t.decimals, amount: size, slippage: s.slip, messageId}),
+  const agreed = {};
+  const ok = await run(d, u, `q:${q.id}`, buy ? "buy" : "sell", `⏳ ${buy ? `Buying with ${s.amt} CORE` : `Selling ${s.amt}%`}…`, (messageId, attempt, req) =>
+    trade(d, u, {req, attempt, agreed, side: buy ? "buy" : "sell", token: s.token, symbol: t.symbol || "TOKEN", decimals: t.decimals, amount: size, slippage: s.slip, messageId}),
   );
   // The amount is cleared, so a second trade needs a new choice.
-  if (done) await redraw(d, u, q.message, {...s, amt: ""}, true);
+  if (ok) await redraw(d, u, q.message, {...s, amt: ""}, true);
 }
 
 /** Ends whatever was being asked, in trading and in group setup. */

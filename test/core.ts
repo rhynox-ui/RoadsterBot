@@ -17,21 +17,29 @@ export const E18 = 10n ** 18n;
 export const SECRET = "a long random text for the tests only 123456";
 
 /** A tiny Core: one memeko token at 1000 tokens per CORE with a 1% curve fee. Real signed transactions are read and applied. */
-export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; mute?: boolean} = {}) {
+export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; mute?: boolean; /** The price moves with every trade, and a trade below its minimum is turned down. */ moves?: boolean} = {}) {
   const base = fakeClient({tokens: {[TOKEN]: {name: "Roadster", symbol: "ROADSTER", decimals: 18, supply: 10n ** 27n}}, curves: [TOKEN]}).client;
-  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[], broken: new Set<string>(), others: new Map<string, {name: string; symbol: string; decimals: number; has: Map<string, bigint>}>(), moved: [] as {token: string; to: string; block: number; nft?: boolean}[], head: 30_000_000, asked: [] as [number, number][], widest: Infinity, gas: 200_000n};
+  const s = {...o, core: new Map<string, bigint>(), tokens: new Map<string, bigint>(), allowed: new Map<string, bigint>(), nonce: new Map<string, number>(), receipts: new Map<string, any>(), sent: [] as any[], broken: new Set<string>(), others: new Map<string, {name: string; symbol: string; decimals: number; has: Map<string, bigint>}>(), moved: [] as {token: string; to: string; block: number; nft?: boolean}[], head: 30_000_000, asked: [] as [number, number][], widest: Infinity, gas: 200_000n, x: 100_000n * E18, y: 100_000_000n * E18, reverted: 0, outside: [] as (() => void)[]};
   const lc = (x: string) => x.toLowerCase();
   const add = (m: Map<string, bigint>, a: string, v: bigint) => m.set(lc(a), (m.get(lc(a)) ?? 0n) + v);
-  const buyOut = (v: bigint) => v * 990n;
-  const sellOut = (n: bigint) => (n * 99n) / 100_000n;
+  const buyOut = (v: bigint) => (o.moves ? (s.y * v * 99n) / ((s.x + v) * 100n) : v * 990n);
+  const sellOut = (n: bigint) => (o.moves ? (s.x * n * 99n) / ((s.y + n) * 100n) : (n * 99n) / 100_000n);
   const topic = (a: string) => pad(lc(a) as `0x${string}`);
   const data = (...v: bigint[]) => encodeAbiParameters(v.map(() => ({type: "uint256"})), v);
+  /** Would this trade end below its minimum? */
+  const tooLow = (d: any, value: bigint) => {
+    const f = decodeFunctionData({abi: curveTradeAbi, data: d});
+    return f.functionName === "buy" ? buyOut(value) < f.args[1] : f.functionName === "sell" && sellOut(f.args[1]) < f.args[2];
+  };
   const client = {
     ...base,
     getBalance: async ({address}: any) => s.core.get(lc(address)) ?? 0n,
     getGasPrice: async () => 60n * 10n ** 9n,
     getTransactionCount: async ({address}: any) => s.nonce.get(lc(address)) ?? 0,
-    estimateGas: async () => s.gas,
+    estimateGas: async ({to, data, value}: any) => {
+      if (o.moves && data && lc(to) === CURVE && tooLow(data, value)) throw new Error("execution reverted: slippage");
+      return s.gas;
+    },
     getBlockNumber: async () => BigInt(s.head),
     // Every Transfer to the wallets asked about.
     request: async ({method, params: [q]}: any) => {
@@ -81,7 +89,10 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
       s.sent.push({...tx, from});
       const hash = keccak256(raw);
       const logs: any[] = [];
-      const fail = (o.revert || s.broken.has(from)) && tx.data;
+      if (lc(tx.to!) === CURVE) s.outside.shift()?.(); // somebody else trades first
+      const low = o.moves && lc(tx.to!) === CURVE && tooLow(tx.data, tx.value ?? 0n);
+      if (low) s.reverted++;
+      const fail = low || (o.revert || s.broken.has(from)) && tx.data;
       if (!fail) {
         add(s.core, from, -(tx.value ?? 0n));
         add(s.core, tx.to!, tx.value ?? 0n);
@@ -91,14 +102,17 @@ export function fakeCore(o: {revert?: boolean; hold?: boolean; maxBuy?: bigint; 
             const n = buyOut(tx.value!);
             assert.ok(f.args[1] > 0n && f.args[1] <= n, "a real minimum");
             add(s.tokens, from, n);
+            if (o.moves) [s.x, s.y] = [s.x + tx.value!, s.y - n];
             logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(CURVE), topic(from)], data: data(n)}, {address: CURVE, topics: [TOPIC.bought, topic(TOKEN), topic(from)], data: data(tx.value!, n, 0n, 0n, 0n, 0n, 0n, 0n)});
           } else if (f.functionName === "sell") {
             const n = f.args[1];
             assert.ok((s.allowed.get(from) ?? 0n) >= n, "approved first");
+            const got = sellOut(n);
             add(s.tokens, from, -n);
-            add(s.core, from, sellOut(n));
+            add(s.core, from, got);
+            if (o.moves) [s.x, s.y] = [s.x - got, s.y + n];
             s.allowed.set(from, 0n);
-            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(CURVE)], data: data(n)}, {address: CURVE, topics: [TOPIC.sold, topic(TOKEN), topic(from)], data: data(n, sellOut(n), 0n, 0n, 0n, 0n, 0n, 0n)});
+            logs.push({address: TOKEN, topics: [TOPIC.transfer, topic(from), topic(CURVE)], data: data(n)}, {address: CURVE, topics: [TOPIC.sold, topic(TOKEN), topic(from)], data: data(n, got, 0n, 0n, 0n, 0n, 0n, 0n)});
           }
         } else if (s.others.has(lc(tx.to!))) {
           const f = decodeFunctionData({abi: tokenAbi, data: tx.data!});
