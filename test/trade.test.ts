@@ -7,7 +7,7 @@ import {GROUP_COMMANDS, handleUpdate, RESERVED} from "../src/bot";
 import {TOPIC} from "../src/chain";
 import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
-import {curveTradeAbi, FEE_WALLET, PAIR_CURVE, PAIR_SWAP, PAIR_TRADE, pairSwapAbi, place, plainError, quote, quoteInOrder, readResult, ROUTERS, tokenAbi} from "../src/trade/engine";
+import {curveTradeAbi, FEE_WALLET, noMarket, PAIR_CURVE, PAIR_SWAP, PAIR_TRADE, pairSwapAbi, place, plainError, quote, quoteInOrder, readResult, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
 import {ensureTradeTables, position, setPending, AUTO_TABLES, GONE_TABLES, FOUND_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
@@ -1121,6 +1121,12 @@ test("memeko pair tokens (BOW, NEKO, USDT): bought and sold with CORE through th
   // Before the helper is deployed there is simply no pair price.
   Object.assign(o, {down: false, live: false, dex: 0n});
   assert.equal(await quote(d, "buy", T, E18), null);
+  // People are told why, and only when it is sure.
+  const why = async (t: string, code: () => Promise<any>) => (await noMarket({client: {...client, getCode: code}}, t)).message;
+  assert.match(await why(T, async () => undefined), /isn't switched on here yet\. Nothing was spent/);
+  assert.match(await why(T, async () => "0x60"), /found no market/);
+  assert.match(await why(T, async () => { throw new Error("offline"); }), /found no market/);
+  assert.match(await why("0x5555555555555555555555555555555555555555", async () => undefined), /found no market/);
   // Every other token is asked about once, and never at the helper.
   Object.assign(o, {live: true, dex: 3n});
   asked.length = 0;

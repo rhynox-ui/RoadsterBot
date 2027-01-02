@@ -8,7 +8,7 @@ import {core as coreChain, erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
 import {amount, esc, money, short} from "../format";
 import {ensureToken} from "../market";
-import {claimTap, feeBps, getReady, maxSend, mayRetry, openTrade, payFee, payRef, place, plainError, quote, quoteInOrder, settle, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock, type Order} from "./engine";
+import {PAIR_OFF, pairOff, claimTap, feeBps, getReady, maxSend, mayRetry, noMarket, openTrade, payFee, payRef, place, plainError, quote, quoteInOrder, settle, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock, type Order} from "./engine";
 import {tokenInfo} from "./info";
 import {tickerIn, tokenIn, type Ref} from "./route";
 import {edit, show, usdNow, type Deps} from "./screen";
@@ -606,7 +606,7 @@ export async function confirm(d: Deps, u: TradeUser, p: Plan, auto?: {id: string
       if (q) p.floor = floorOf(q.out, p.kind === "buy" ? (total * net) / 10_000n : total, q.impact, p.slip);
       if (q) extra.push(p.kind === "buy" ? `🎯 You get: ≈ ${amount(Number(formatUnits(q.out, p.decimals)))} ${sym}` : `💰 You get: ≈ ${ui.core((q.out * net) / 10_000n)}`);
       if (q && q.impact >= 0.05) extra.push(impactLine(q.impact));
-      if (auto && !q) return void (await say(d, u, `I found no market for ${sym} on Core, so I didn't buy it.`));
+      if (auto && !q) return void (await say(d, u, (await pairOff(d, p.token)) ? PAIR_OFF : `I found no market for ${sym} on Core, so I didn't buy it.`));
       if (q && q.impact > AUTO_IMPACT) stop ||= "This order moves the price a lot, so I ask this time.";
       extra.push(`⚙️ Slippage: ${ui.pct(p.slip)} • Fee: ${ui.pct(Number(feeBps(d.env)))}`, ui.MEV_LINE);
     }
@@ -744,7 +744,7 @@ async function sendMarket(d: Deps, j: Job, p: Plan, next: Item[]): Promise<void>
       const q = qs ? qs[k] : k ? null : alone;
       if (!qs && k) return void (await d.db.prepare("DELETE FROM trades WHERE req = ? AND status = 'new'").bind(o.req).run());
       try {
-        if (!q) throw market ? new Error("no price") : new TradeError("I found no market for this token on Core.");
+        if (!q) throw market ? new Error("no price") : await noMarket(d, p.token);
         const least = p.floor ? (BigInt(p.floor[0]) * r.amount) / BigInt(p.floor[1]) : 0n;
         await place(d, u, {...o, least, lead: ready.length - 1 - k, after}, r, q);
         await setItem(d, j.id, i.n, "sent");

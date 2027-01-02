@@ -5,7 +5,7 @@ import {erc20Abi, isAddress} from "../chain";
 import {getMeta, setMeta} from "../db";
 import {amount, esc} from "../format";
 import {ensureToken, searchMemeko} from "../market";
-import {balances, claimTap, fail, feeBps, maxSend, mayRetry, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock} from "./engine";
+import {PAIR_OFF, pairOff, balances, claimTap, fail, feeBps, maxSend, mayRetry, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock} from "./engine";
 import {searchPairs, sendCard, tokenInfo} from "./info";
 import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, nextNumbers, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
@@ -61,7 +61,8 @@ async function card(d: Deps, u: TradeUser, s: ui.State, fresh = false) {
     info, s, held: bal.tokens, core: bal.core, coreUsd: usd, feeBps: bps, pos, worth: w?.out ?? null, wallets: all.length,
     est: q ? {out: s.side === "b" ? q.out : net(q.out), name: q.name, impact: q.impact, over: !!q.max && q.out > q.max, tax: q.tax} : w ? {out: 0n, name: w.name, impact: 0, over: false, tax: w.tax} : null,
   };
-  return {info, text: ui.cardText(data), markup: ui.cardButtons(info, s, d.env.MEMEKO_SITE, bal.tokens > 0n, all.length)};
+  const off = !q && !w && (await pairOff(d, s.token));
+  return {info, text: `${ui.cardText(data)}${off ? `\n\n⚠️ ${PAIR_OFF}` : ""}`, markup: ui.cardButtons(info, s, d.env.MEMEKO_SITE, bal.tokens > 0n, all.length)};
 }
 
 async function openCard(d: Deps, u: TradeUser, s: ui.State) {

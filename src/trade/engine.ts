@@ -107,6 +107,15 @@ async function pairQuote(d: Pick<TradeDeps, "client">, side: "buy" | "sell", t: 
   return {venue: "pair", name: c[12] ? "ArcherSwap" : "memeko curve", to: PAIR_SWAP, path: [], tax: Number(side === "buy" ? c[7] : c[8]), out, impact: impactOf(out, tiny, parts), ...(side === "buy" && !c[12] && c[6] > 0n ? {max: c[6]} : {})};
 }
 
+/** A memeko pair token while RoadsterPairSwap isn't on Core: it has a market, only the bot can't reach it yet. */
+export async function pairOff(d: Pick<TradeDeps, "client">, token: string): Promise<boolean> {
+  const c = await d.client.readContract({address: PAIR_CURVE, abi: pairCurveAbi, functionName: "curves", args: [token as Hex]}).catch(() => null);
+  if (!c?.[16] || BigInt(c[16]) === 0n) return false;
+  return d.client.getCode({address: PAIR_SWAP}).then((code) => (code ?? "0x") === "0x", () => false);
+}
+export const PAIR_OFF = "This token trades against BOW, NEKO or USDT on memeko. Trading those with CORE isn't switched on here yet.";
+export const noMarket = async (d: Pick<TradeDeps, "client">, token: string) => new TradeError((await pairOff(d, token)) ? `${PAIR_OFF} Nothing was spent.` : "I found no market for this token on Core.");
+
 /** The best price for this size, or null when the token has no market. `only`: just this market, when it was already approved. */
 export async function quote(d: Pick<TradeDeps, "env" | "client">, side: "buy" | "sell", token: string, amountIn: bigint, only?: Hex): Promise<Quote | null> {
   if (amountIn <= 0n) return null;
@@ -324,7 +333,7 @@ export async function getReady(d: TradeDeps, u: TradeUser, o: Order, to?: Hex): 
   }
   if (have.tokens < o.amount) throw new TradeError("You don't hold that many tokens.");
   const market = to ?? (await quote(d, "sell", token, o.amount))?.to;
-  if (!market) throw new TradeError("I found no market for this token on Core.");
+  if (!market) throw await noMarket(d, o.token);
   const allowed = await d.client.readContract({address: token, abi: tokenAbi, functionName: "allowance", args: [u.address, market]});
   if (allowed >= o.amount) return {amount: o.amount, fee: 0n, nonce: 0, tries: 1, market};
   // Only this amount, never "unlimited".
@@ -404,7 +413,7 @@ export async function place(d: TradeDeps, u: TradeUser, o: Order, r: Ready, q: Q
 export async function trade(d: TradeDeps, u: TradeUser, o: Order): Promise<Trade> {
   const r = await getReady(d, u, o);
   const q = await quote(d, o.side, o.token, r.amount, r.market);
-  if (!q) throw new TradeError("I found no market for this token on Core.");
+  if (!q) throw await noMarket(d, o.token);
   // Later tries may not end below what the person agreed to at the first one.
   if (o.agreed) o.agreed.least ??= minOut(q.out, o.slippage);
   return place(d, u, {...o, least: o.agreed?.least ?? o.least}, r, q);
