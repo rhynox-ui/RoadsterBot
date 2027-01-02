@@ -17,7 +17,8 @@ import {autoBuy, autoLine, autoScreen, isAuto, isBare, onAutoTap, onAutoTyped} f
 import {backTo, sendsNew, visit} from "./nav";
 import {forgetGone, isRemoveTap, onRemoveTap} from "./remove";
 import {onExportTap} from "./export";
-import {adminNews, adminView, isOwner, ownerMenu, switchNews} from "./admin";
+import {adminNews, adminView, isOwner, ownerMenu} from "./admin";
+import {onAdminTap} from "./panel";
 import {edit, show, usdNow, type Deps} from "./screen";
 
 export {tradeOn} from "./store";
@@ -547,6 +548,10 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
     if (isRemoveTap(data)) return onRemoveTap(d, u, data, on, answer);
     if (/^t:k[xzc]:/.test(data)) return onExportTap(d, u, data, on, answer);
     if (data.startsWith("t:au")) return onAutoTap(d, u, data, on, answer);
+    if (data.startsWith("t:ad")) {
+      await answer();
+      return (await isOwner(d, id)) ? onAdminTap(d, u, data, on) : undefined;
+    }
     if (data.startsWith("t:f")) return onFleetTap(d, u, data, on, answer);
     const wa = /^t:wa:(25|50|100)$/.exec(data);
     // The wallet is on the button, so the key shown is the one that was asked for.
@@ -617,11 +622,6 @@ export async function onTradeTap(d: Deps, q: any, openAlerts: () => Promise<unkn
       await visit(d.db, me, "t:buy");
       await setPending(d.db, id, {t: "ca"}, d.now);
       return void (await d.tg.send(me, "Send me the <b>token address</b>, its <b>memeko link</b> or its <b>$TICKER</b>.", {reply_markup: {inline_keyboard: [[ui.BACK, ui.MENU_BTN]]}}));
-    }
-    if ((data === "t:adm" || data === "t:adn") && (await isOwner(d, id))) {
-      if (data === "t:adn") await switchNews(d);
-      await visit(d.db, me, "t:adm");
-      return adminView(d, me, on);
     }
     if (data === "t:ref") return refer(d, u, on);
     if (data === "t:pos") return positions(d, u, on);

@@ -192,7 +192,7 @@ async function gasPriceNow(client: PublicClient) {
 }
 
 /** Signs first and gives the hash before anything is sent, so a trade is always on record. */
-async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1, exact?: number, maxGas?: bigint, lead = 0): Promise<{raw: Hex; hash: Hex; nonce: number}> {
+export async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?: bigint}, minNonce = 0, tries = 1, exact?: number, maxGas?: bigint, lead = 0): Promise<{raw: Hex; hash: Hex; nonce: number}> {
   const account = privateKeyToAccount(walletKey(d.env, u));
   let gas = 0n;
   for (let i = 1; ; i++) {
@@ -214,7 +214,7 @@ async function sign(d: TradeDeps, u: TradeUser, tx: {to: Hex; data?: Hex; value?
 }
 
 /** False only when the network surely refused it. */
-async function broadcast(client: PublicClient, raw: Hex): Promise<boolean> {
+export async function broadcast(client: PublicClient, raw: Hex): Promise<boolean> {
   try {
     await client.sendRawTransaction({serializedTransaction: raw});
     return true;
@@ -225,7 +225,7 @@ async function broadcast(client: PublicClient, raw: Hex): Promise<boolean> {
   }
 }
 
-async function receipt(client: PublicClient, hash: Hex, ms: number) {
+export async function receipt(client: PublicClient, hash: Hex, ms: number) {
   const end = Date.now() + ms;
   for (;;) {
     const r = await client.getTransactionReceipt({hash}).catch(() => null);

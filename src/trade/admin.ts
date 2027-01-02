@@ -1,4 +1,4 @@
-// /admin: the bot's numbers, for the owner only. It shows totals, never whose wallet or trade it is, and it can't change or send anything.
+// /admin: the bot's numbers, for the owner only. It shows totals, never whose wallet or trade it is, and the pages behind its buttons (panel.ts) can't touch a user's coins.
 // The owner is the Telegram id saved as "admin:id" in the bot's database (never in the code: it is public). Without one it is whoever
 // created the project's group, asked from Telegram every time.
 import {getMeta, setMeta} from "../db";
@@ -117,10 +117,10 @@ async function adminText(d: Deps): Promise<string> {
     ...block("Since the start", all),
     ...(tokens.length ? ["", "<b>Most traded, 7 days</b>", ...tokens.map((t, i) => `${i + 1}. ${esc((t.symbol || short(t.token)).slice(0, 16))}: ${amount(t.vol)} CORE, ${trades(t.n)}`)] : []),
     "",
-    "<b>Admin wallet</b> (gets the fees, opens the Admin page)",
+    "<b>Admin wallet</b> (gets the fees)",
     `<code>${FEE_WALLET}</code>`,
     ...(fees === null ? [] : [`Balance: ${worth(ui.n18(fees))}`]),
-    ...(code === false ? [] : ["", `🔗 BOW, NEKO and USDT pairs: ${code === "0x" ? "<b>off</b>. Open the Admin page, find “Pair tokens in the bot” and press Deploy." : "on ✅"}`]),
+    ...(code === false ? [] : ["", `🔗 BOW, NEKO and USDT pairs: ${code === "0x" ? "<b>off</b>. Tap 🔗 Pairs below to switch them on." : "on ✅"}`]),
   ].join("\n");
 }
 
@@ -177,7 +177,7 @@ export async function adminNews(d: Deps): Promise<void> {
 const buttons = (on: boolean): ui.Markup => ({
   inline_keyboard: [
     [{text: on ? "🔔 Activity messages: on" : "🔕 Activity messages: off", callback_data: "t:adn"}],
-    [{text: "🔄 Refresh", callback_data: "t:adm"}, {text: "🌐 Admin page", url: "https://roadsterx.site/tools/#/admin"}],
+    [{text: "🔗 Pairs", callback_data: "t:adp"}, {text: "🔄 Refresh", callback_data: "t:adm"}],
     [ui.BACK, ui.MENU_BTN],
   ],
 });

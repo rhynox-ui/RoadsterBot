@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {parseEther} from "viem";
+import {getAddress, getCreate2Address, parseEther} from "viem";
 import {handleUpdate} from "../src/bot";
 import {setMeta} from "../src/db";
 import {tradeCron} from "../src/trade";
-import {FEE_WALLET} from "../src/trade/engine";
+import {FEE_WALLET, PAIR_SWAP} from "../src/trade/engine";
 import {GROUP, setup, TOKEN, USER} from "./core";
 
 const BOSS = 77;
@@ -142,6 +142,38 @@ test("activity goes to the owner once: new people, trades, fees. Nothing old, no
     await press(500);
     await tradeCron(x.d);
     assert.equal(news().length, 2, "off: quiet, and no pile of old news when it comes back on");
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("🔗 Pairs: shows the wallet and the cost, sends the known contract once, and only for the owner", async () => {
+  const x = await room("");
+  try {
+    await setMeta(x.db, "admin:id", "500");
+    const press = (data: string, from = 500) => handleUpdate(x.d, {callback_query: {id: `${data}${Math.random()}`, from: {id: from}, data, message: {message_id: 9, chat: {id: from, type: "private"}}}});
+    await x.say("/trade", 500);
+    await press("t:adp");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Not enough CORE/);
+    assert.doesNotMatch(JSON.stringify(x.calls.at(-1)!.body), /t:adp2/);
+    const mine = (await x.wallet(500))!;
+    x.s.core.set(mine, parseEther("1"));
+    await press("t:adp");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /Paid by: Wallet 1 .*has 1 CORE.*t:adp2/);
+    await x.say("/trade");
+    await press("t:adp2", USER);
+    assert.equal(x.s.sent.length, 0);
+    await press("t:adp2");
+    assert.equal(x.s.sent.length, 1);
+    const tx = x.s.sent[0];
+    assert.equal(tx.from, mine);
+    assert.equal(tx.value ?? 0n, 0n);
+    assert.equal(getCreate2Address({from: tx.to, salt: tx.data.slice(0, 66), bytecode: `0x${tx.data.slice(66)}`}), getAddress(PAIR_SWAP), "this data makes the contract the bot trades through");
+    assert.match(JSON.stringify(x.calls.at(-1)!.body), /pairs are on/);
+    x.d.client.getCode = async () => "0x01";
+    await press("t:adp2");
+    await press("t:adp");
+    assert.equal(x.s.sent.length, 1, "never twice");
   } finally {
     x.web.restore();
   }
