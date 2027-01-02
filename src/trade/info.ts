@@ -63,6 +63,14 @@ async function memeko(address: string): Promise<Extra | null> {
   return {memeko: true, bonding: m.isGraduated ? null : num(m.bondingProgress), priceUsd: num(m.priceUsd), mcap: num(m.marketCapUsd), liq: num(m.liquidityUsd), change: num(m.change24h), vol: num(m.volume24hUsd), holders: num(m.holderCount), image: safeUrl(j.imageUrl), links};
 }
 
+/** memeko tokens of the BOW, NEKO and USDT pairs with this ticker. The bot's own list has the CORE ones only. */
+export async function searchPairs(sym: string): Promise<{address: string; name: string; symbol: string}[]> {
+  const j = await json(`${MEMEKO_API}/tokens?limit=50&search=${encodeURIComponent(sym)}`);
+  return (Array.isArray(j?.tokens) ? j.tokens : [])
+    .filter((t: any) => /^0x[0-9a-fA-F]{40}$/.test(t?.address) && t.pairedAsset && t.pairedAsset !== "CORE" && String(t.symbol).toLowerCase() === sym.toLowerCase())
+    .map((t: any) => ({address: t.address.toLowerCase(), name: String(t.name ?? ""), symbol: String(t.symbol)}));
+}
+
 /** GeckoTerminal's numbers: with the CoinGecko key first (its free address often refuses servers), then without. */
 async function gecko(env: Env, address: string): Promise<Extra | null> {
   const path = `/networks/core/tokens/${address}?include=top_pools`;

@@ -21,6 +21,9 @@ export const SCREENS = new Set(["trade", "buy", "positions", "wallet", "withdraw
 /** Commands that open the group side, or belong to nobody in particular, also in private. */
 const SHARED = new Set(["add", "settings", "leaderboard"]);
 
+/** BOW and NEKO. */
+const PAIRED_WITH = new Set(["0x1a639e150d2210a4be4a5f0857a9151b241e7ae4", "0x63f571ef782f5cb558455d52bd6931877b2702ef"]);
+
 /** The one token in a text: an address, or a link to it (memeko, CoreScan, GeckoTerminal, DexScreener…). */
 export function tokenIn(text: string): {address: string; pool?: boolean} | null {
   const found = new Set((text.match(/(?<![0-9a-zA-Z])0x[0-9a-fA-F]{40}(?![0-9a-zA-Z])/g) ?? []).map((a) => a.toLowerCase()));
@@ -35,7 +38,8 @@ export async function poolToken(client: PublicClient, address: string): Promise<
   const side = (f: "token0" | "token1") => client.readContract({address: address as `0x${string}`, abi: poolAbi, functionName: f}).then((x) => x.toLowerCase(), () => null);
   const [a, b] = await Promise.all([side("token0"), side("token1")]);
   if (!a || !b) return address;
-  return PAID_WITH.has(a) ? b : a;
+  // A pool of a memeko pair token: BOW or NEKO is what it is paid with, unless the other side is CORE or dollars.
+  return PAID_WITH.has(a) || (PAIRED_WITH.has(a) && !PAID_WITH.has(b)) ? b : a;
 }
 export const tickerIn = (text: string) => /^\$([A-Za-z0-9_.-]{1,24})$/.exec(text.trim())?.[1] ?? null;
 

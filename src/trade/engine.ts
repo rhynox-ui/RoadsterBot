@@ -1,6 +1,6 @@
 // Buying, selling and sending with a person's own bot wallet. A trade is only made when that person taps a button.
 // Routes: memeko's curve before graduation, then the best price from the Core exchanges below.
-import {encodeFunctionData, keccak256, parseAbi, type PublicClient} from "viem";
+import {encodeFunctionData, keccak256, parseAbi, toEventSelector, type PublicClient} from "viem";
 import {privateKeyToAccount} from "viem/accounts";
 import {CHAIN_ID, TOPIC, USDC, USDT, WCORE} from "../chain";
 import {releaseLock, takeLock} from "../db";
@@ -46,6 +46,21 @@ export const routerAbi = parseAbi([
   "function swapExactETHForTokensSupportingFeeOnTransferTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable",
   "function swapExactTokensForETHSupportingFeeOnTransferTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline)",
 ]);
+/** memeko tokens that trade against BOW, NEKO or USDT live on a second curve that only takes that token. */
+export const PAIR_CURVE = "0x92c4a50e742044530146c92c3b0ee7284c24bf5a";
+/** RoadsterPairSwap: CORE → pair token → token and back, in one transaction. Deployed from the admin page; until then pairs have no market here. */
+export const PAIR_SWAP = "0xfb7fb7fd25d25eecfa1d7396d266823832e3fc7b";
+export const pairCurveAbi = parseAbi([
+  "function curves(address) view returns (uint256 virtualEth, uint256 virtualToken, uint256 realEth, uint256 tokensSold, uint256 tokensBurned, uint256 target, uint256 maxBuy, uint16 buyTaxBps, uint16 sellTaxBps, uint16 platformFeeBps, uint16 buybackBps, uint16 dividendsBps, bool graduated, address creator, address vault, uint256 curveSupply, address asset)",
+]);
+export const pairSwapAbi = parseAbi([
+  "function buy(address token, uint256 minTokensOut, uint256 deadline) payable returns (uint256)",
+  "function sell(address token, uint256 amount, uint256 minCoreOut, uint256 deadline) returns (uint256)",
+  "function quoteBuy(address token, uint256 coreIn) view returns (uint256)",
+  "function quoteSell(address token, uint256 amount) view returns (uint256)",
+  "event PairTrade(address indexed user, address indexed token, bool buy, uint256 core, uint256 tokens)",
+]);
+export const PAIR_TRADE = toEventSelector(pairSwapAbi[4]);
 export const tokenAbi = parseAbi([
   "function approve(address spender, uint256 amount) returns (bool)",
   "function transfer(address to, uint256 amount) returns (bool)",
@@ -61,7 +76,7 @@ export interface TradeDeps {
 }
 
 export interface Quote {
-  venue: "curve" | "dex";
+  venue: "curve" | "dex" | "pair";
   name: string;
   /** Contract to call; for a sell it is also the one that may take the tokens. */
   to: Hex;
@@ -76,6 +91,21 @@ export interface Quote {
 }
 
 const impactOf = (out: bigint, tiny: bigint, parts: bigint) => (tiny > 0n ? Math.max(0, 1 - Number(out) / Number(tiny * parts)) : 0);
+
+/** The contract said no, or isn't there yet: no price. Without an answer from the network there is no "no": that stops the trade. */
+const noPrice = (e: {walk?: (f: (x: any) => boolean) => any}) => {
+  if (e.walk?.((x) => x?.name === "ContractFunctionRevertedError" || x?.name === "ContractFunctionZeroDataError")) return 0n;
+  throw e;
+};
+/** The price of a memeko pair token, or null when it isn't one or nothing can trade it yet. */
+async function pairQuote(d: Pick<TradeDeps, "client">, side: "buy" | "sell", t: Hex, amountIn: bigint, parts: bigint): Promise<Quote | null> {
+  const c = await d.client.readContract({address: PAIR_CURVE, abi: pairCurveAbi, functionName: "curves", args: [t]});
+  if (!c[16] || BigInt(c[16]) === 0n) return null;
+  const ask = (n: bigint) => d.client.readContract({address: PAIR_SWAP, abi: pairSwapAbi, functionName: side === "buy" ? "quoteBuy" : "quoteSell", args: [t, n]}).catch(noPrice);
+  const [out, tiny] = await Promise.all([ask(amountIn), ask(amountIn / parts)]);
+  if (out <= 0n) return null;
+  return {venue: "pair", name: c[12] ? "ArcherSwap" : "memeko curve", to: PAIR_SWAP, path: [], tax: Number(side === "buy" ? c[7] : c[8]), out, impact: impactOf(out, tiny, parts), ...(side === "buy" && !c[12] && c[6] > 0n ? {max: c[6]} : {})};
+}
 
 /** The best price for this size, or null when the token has no market. `only`: just this market, when it was already approved. */
 export async function quote(d: Pick<TradeDeps, "env" | "client">, side: "buy" | "sell", token: string, amountIn: bigint, only?: Hex): Promise<Quote | null> {
@@ -95,6 +125,8 @@ export async function quote(d: Pick<TradeDeps, "env" | "client">, side: "buy" | 
     if (full[0] <= 0n) return null;
     return {venue: "curve", name: "memeko curve", to, path: [], tax, out: full[0], impact: impactOf(full[0], tiny[0], parts), ...(side === "buy" && curve.maxBuy > 0n ? {max: curve.maxBuy} : {})};
   }
+  const pair = curve || (only && only.toLowerCase() !== PAIR_SWAP) ? null : await pairQuote(d, side, t, amountIn, parts);
+  if (only?.toLowerCase() === PAIR_SWAP) return pair;
   const asks = ROUTERS.filter((r) => !only || r.address.toLowerCase() === only.toLowerCase()).flatMap((r) =>
     [[r.wcore, t], [r.wcore, USDT, t], [r.wcore, USDC, t]]
       .filter((p) => new Set(p).size === p.length)
@@ -113,7 +145,7 @@ export async function quote(d: Pick<TradeDeps, "env" | "client">, side: "buy" | 
       best = {venue: "dex", name: r.name, to: r.address, path, tax, out: (full * BigInt(10_000 - tax)) / BPS, impact: impactOf(full, tiny, parts)};
     }
   });
-  return best;
+  return pair && (!best || pair.out >= (best as Quote).out) ? pair : best;
 }
 
 /** Fee in hundredths of a percent: 100 = 1%. Never above 5%. */
@@ -314,6 +346,7 @@ export async function quoteInOrder(d: Pick<TradeDeps, "env" | "client">, side: "
   if (!q || amounts.length < 2) return q && [q];
   const totals = await Promise.all(
     sums.slice(0, -1).map(async (n) => {
+      if (q.venue === "pair") return d.client.readContract({address: q.to, abi: pairSwapAbi, functionName: side === "buy" ? "quoteBuy" : "quoteSell", args: [t, n]});
       if (q.venue === "curve") return (await d.client.readContract({address: q.to, abi: curveTradeAbi, functionName: side === "buy" ? "previewBuy" : "previewSell", args: [t, n]}))[0];
       const r = await d.client.readContract({address: q.to, abi: routerAbi, functionName: "getAmountsOut", args: [n, q.path]});
       return (r.at(-1)! * BigInt(10_000 - q.tax)) / BPS;
@@ -343,6 +376,8 @@ export async function place(d: TradeDeps, u: TradeUser, o: Order, r: Ready, q: Q
         data:
           q.venue === "curve"
             ? encodeFunctionData({abi: curveTradeAbi, functionName: "buy", args: [token, min]})
+            : q.venue === "pair"
+            ? encodeFunctionData({abi: pairSwapAbi, functionName: "buy", args: [token, min, deadline]})
             : encodeFunctionData({abi: routerAbi, functionName: "swapExactETHForTokensSupportingFeeOnTransferTokens", args: [min, q.path, u.address, deadline]}),
       }
     : {
@@ -350,6 +385,8 @@ export async function place(d: TradeDeps, u: TradeUser, o: Order, r: Ready, q: Q
         data:
           q.venue === "curve"
             ? encodeFunctionData({abi: curveTradeAbi, functionName: "sell", args: [token, r.amount, min]})
+            : q.venue === "pair"
+            ? encodeFunctionData({abi: pairSwapAbi, functionName: "sell", args: [token, r.amount, min, deadline]})
             : encodeFunctionData({abi: routerAbi, functionName: "swapExactTokensForETHSupportingFeeOnTransferTokens", args: [r.amount, min, q.path, u.address, deadline]}),
       };
   const row = {side: o.side, token, symbol: o.symbol, decimals: o.decimals, route: q.name, core: buy ? String(r.amount) : "0", tokens: buy ? "0" : String(r.amount), fee: String(r.fee)};
@@ -438,6 +475,8 @@ export function readResult(t: Pick<Trade, "side" | "token" | "core">, wallet: st
       if (l.topics[0] === TOPIC.bought) fromCurve = word(l.data, 0);
       if (l.topics[0] === TOPIC.sold) fromCurve = word(l.data, 1);
     }
+    // The pair helper says itself how much CORE was spent or paid out.
+    if (a === PAIR_SWAP && l.topics[0] === PAIR_TRADE && is(l.topics[1], wallet)) fromCurve = word(l.data, 1);
     if ((a === WCORE || a === SHADOW_WCORE) && l.topics[0] === UNWRAP) core += word(l.data, 0);
   }
   if (t.side === "buy") return {tokens: tokens > 0n ? tokens : 0n, core: fromCurve ?? BigInt(t.core)};

@@ -6,7 +6,7 @@ import {getMeta, setMeta} from "../db";
 import {amount, esc} from "../format";
 import {ensureToken, searchMemeko} from "../market";
 import {balances, claimTap, fail, feeBps, maxSend, mayRetry, openTrade, payFee, payRef, plainError, quote, settle, trade, tokenAbi, transferGas, TRIES, wasReverted, withdraw, withdrawToken, withLock} from "./engine";
-import {sendCard, tokenInfo} from "./info";
+import {searchPairs, sendCard, tokenInfo} from "./info";
 import {readKey, addWallet, clearPending, ensureTradeTables, getPending, getUser, importWallet, MAX_WALLETS, nextNumbers, positionOf, setPending, maybeHeld, tradeOn, userWallet, useWallet, walletKey, walletsOf, TradeError, type Trade, type TradeUser} from "./store";
 import {poolToken, privateRoute, SCREENS, tickerIn, tokenIn, type Ref} from "./route";
 import {join, referCron, referView} from "./refer";
@@ -222,7 +222,8 @@ async function closeQuestions(d: Deps, id: number) {
 async function findToken(d: Deps, u: TradeUser, ref: Ref): Promise<string | null> {
   if ("ticker" in ref) {
     const me = u.user_id;
-    const hits = await searchMemeko(d.db, ref.ticker);
+    const own = await searchMemeko(d.db, ref.ticker);
+    const hits = [...own, ...(await searchPairs(ref.ticker)).filter((p) => !own.some((o) => o.address === p.address))];
     if (hits.length === 1) return hits[0].address;
     if (!hits.length) await d.tg.send(me, `No memeko token is called $${esc(ref.ticker)}. Paste its address instead.`, {reply_markup: {inline_keyboard: [[ui.STEP_BACK, ui.MENU_BTN]]}});
     else

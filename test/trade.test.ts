@@ -7,12 +7,12 @@ import {GROUP_COMMANDS, handleUpdate, RESERVED} from "../src/bot";
 import {TOPIC} from "../src/chain";
 import {runScan} from "../src/scan";
 import {decryptKey, encryptKey} from "../src/trade/crypto";
-import {curveTradeAbi, FEE_WALLET, plainError, quote, ROUTERS, tokenAbi} from "../src/trade/engine";
+import {curveTradeAbi, FEE_WALLET, PAIR_CURVE, PAIR_SWAP, PAIR_TRADE, pairSwapAbi, place, plainError, quote, quoteInOrder, readResult, ROUTERS, tokenAbi} from "../src/trade/engine";
 import {pictureType, safeUrl} from "../src/trade/info";
 import {ensureTradeTables, position, setPending, AUTO_TABLES, GONE_TABLES, FOUND_TABLES, FLEET_TABLES, REFER_TABLES, TRADE_TABLES, tradeOn, WALLET_TABLES, type Trade} from "../src/trade/store";
 import {cleanAmount, exact, pack, typedAmount, unpack} from "../src/trade/ui";
 import {tradeCron} from "../src/trade";
-import {privateRoute, tokenIn} from "../src/trade/route";
+import {poolToken, privateRoute, tokenIn} from "../src/trade/route";
 import {TOKEN, CURVE, LINK, USER, ADMIN, GROUP, E18, SECRET, setup, st} from "./core";
 import {env, fakeClient, fakeTelegram, memoryD1, mockFetch} from "./helpers";
 
@@ -1081,4 +1081,82 @@ test("one trade: first with 1% room, then a new price with the room I set, never
   } finally {
     x.web.restore();
   }
+});
+
+test("memeko pair tokens (BOW, NEKO, USDT): bought and sold with CORE through the helper, and only through it", async () => {
+  const T = "0x993a8e9344463184e88a6b127d4c369f65ddfa17";
+  const o = {live: true, down: false, graduated: false, dex: 0n};
+  const asked: string[] = [];
+  const no = (name: string) => Object.assign(new Error(name), {walk: (f: any) => (f({name}) ? {name} : null)});
+  const client: any = {
+    readContract: async ({address, functionName, args}: any) => {
+      const a = address.toLowerCase();
+      if (functionName === "curves" && a === PAIR_CURVE) {
+        if (o.down) throw new Error("timeout");
+        return [1n, 2n, 0n, 0n, 0n, 9n, 10_000_000n * E18, 100, 300, 100, 0, 0, o.graduated, CURVE, CURVE, 1n, args[0] === T ? "0x1a639e150d2210a4be4a5f0857a9151b241e7ae4" : "0x0000000000000000000000000000000000000000"];
+      }
+      if (functionName === "curves") return [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0, 0, 0, 0, 0, false, CURVE, CURVE, 0n];
+      assert.equal(a, PAIR_SWAP);
+      asked.push(functionName);
+      if (!o.live) throw no("ContractFunctionZeroDataError");
+      return functionName === "quoteBuy" ? args[1] * 1000n : args[1] / 1100n;
+    },
+    multicall: async ({contracts}: any) => contracts.map((c: any) => (o.dex ? {status: "success", result: [c.args[0], c.args[0] * o.dex]} : {status: "failure"})),
+  };
+  const d: any = {env: {CURVE}, client};
+  const buy = (await quote(d, "buy", T, 5n * E18))!;
+  assert.deepEqual([buy.venue, buy.to, buy.name, buy.out, buy.tax, buy.max], ["pair", PAIR_SWAP, "memeko curve", 5000n * E18, 100, 10_000_000n * E18]);
+  const sell = (await quote(d, "sell", T, 1100n * E18))!;
+  assert.deepEqual([sell.out, sell.tax, sell.max], [E18, 300, undefined]);
+  assert.deepEqual((await quoteInOrder(d, "buy", T, [E18, 2n * E18]))!.map((q) => q.out), [1000n * E18, 2000n * E18]);
+  o.graduated = true;
+  assert.deepEqual([(await quote(d, "buy", T, E18))!.name, (await quote(d, "buy", T, E18))!.max], ["ArcherSwap", undefined]);
+  // A better price on an exchange wins; an approved helper stays the market of that sell.
+  o.dex = 2000n;
+  assert.equal((await quote(d, "buy", T, E18))!.venue, "dex");
+  assert.equal((await quote(d, "sell", T, 1100n * E18, PAIR_SWAP))!.venue, "pair");
+  // No answer from the network is not "no market": a tiny pool must never take the trade instead.
+  o.down = true;
+  await assert.rejects(quote(d, "buy", T, E18), /timeout/);
+  // Before the helper is deployed there is simply no pair price.
+  Object.assign(o, {down: false, live: false, dex: 0n});
+  assert.equal(await quote(d, "buy", T, E18), null);
+  // Every other token is asked about once, and never at the helper.
+  Object.assign(o, {live: true, dex: 3n});
+  asked.length = 0;
+  assert.equal((await quote(d, "buy", "0x5555555555555555555555555555555555555555", E18))!.venue, "dex");
+  assert.equal(asked.length, 0);
+});
+
+test("pair tokens: the transaction that goes out, and the result read from the chain", async () => {
+  const T = "0x993a8e9344463184e88a6b127d4c369f65ddfa17";
+  const me = "0x52908400098527886e0f7030069857d2e4169ee7";
+  const log = (buy: boolean, core: bigint, tokens: bigint) => ({address: PAIR_SWAP, topics: [PAIR_TRADE, pad(me), pad(T)] as string[], data: encodeAbiParameters([{type: "bool"}, {type: "uint256"}, {type: "uint256"}], [buy, core, tokens])});
+  const move = (from: string, to: string, n: bigint) => ({address: T, topics: [TOPIC.transfer, pad(from as any), pad(to as any)] as any[], data: pad(`0x${n.toString(16)}`)});
+  // The buy that fills the curve: 3 of the 10 CORE came back.
+  assert.deepEqual(readResult({side: "buy", token: T, core: String(10n * E18)}, me, CURVE, [move(PAIR_SWAP, me, 77n), log(true, 7n * E18, 77n)]), {tokens: 77n, core: 7n * E18});
+  assert.deepEqual(readResult({side: "sell", token: T, core: "0"}, me, CURVE, [move(me, PAIR_SWAP, 77n), log(false, 6n * E18, 77n)]), {tokens: 77n, core: 6n * E18});
+
+  const x = setup();
+  try {
+    await x.fund("1000");
+    const u = (await x.db.prepare("SELECT *, 1 AS n FROM trade_users WHERE user_id = ?").bind(String(USER)).first<any>())!;
+    const q = {venue: "pair" as const, name: "memeko curve", to: PAIR_SWAP as any, path: [], out: 1000n, impact: 0, tax: 100};
+    for (const side of ["buy", "sell"] as const) {
+      await x.db.prepare("INSERT INTO trades (req, user_id, w, side, created_at) VALUES (?, ?, 1, ?, 1)").bind(`p:${side}`, String(USER), side).run();
+      await place({...x.d, now: 1_000_000}, u, {req: `p:${side}`, side, token: T, symbol: "FAITH", decimals: 18, amount: 50n, slippage: 500, messageId: null}, {amount: 50n, fee: 0n, nonce: 0, tries: 1}, q);
+    }
+    const [b, s] = x.s.sent.map((t: any) => ({to: t.to.toLowerCase(), value: t.value ?? 0n, ...decodeFunctionData({abi: pairSwapAbi, data: t.data})}));
+    assert.deepEqual([b.to, b.value, b.functionName, b.args!.slice(1)], [PAIR_SWAP, 50n, "buy", [990n, 1120n]]);
+    assert.deepEqual([s.to, s.value, s.functionName, s.args!.slice(1)], [PAIR_SWAP, 0n, "sell", [50n, 990n, 1120n]]);
+    assert.equal(String(b.args![0]).toLowerCase(), T);
+  } finally {
+    x.web.restore();
+  }
+});
+
+test("a link to a BOW or NEKO pool opens the token, not the coin it is paid with", async () => {
+  const BOW = "0x1a639e150d2210a4be4a5f0857a9151b241e7ae4", W = "0x40375c92d9faf44d2f9db9bd9ba41a3317a2404f", T = "0x716fa242c9adc2eb0c6ccb039f21b6d2d06bbdab";
+  const pool = (a: string, b: string) => poolToken({readContract: async ({functionName}: any) => (functionName === "token0" ? a : b)} as any, "0x1");
+  assert.deepEqual([await pool(BOW, T), await pool(T, BOW), await pool(BOW, W), await pool(W, BOW)], [T, T, BOW, BOW]);
 });
